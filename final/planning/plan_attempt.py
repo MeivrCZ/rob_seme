@@ -1,0 +1,249 @@
+"""Phase 2: the plan for the attempt (the backward planner, the plan queue, the approach).
+
+The wire is planned backwards in time from several end angles in parallel
+(planning.spinning.plan_spinning); a plan counts only if it is predicted to end within
+the attempt's limit; the plans found are put in a priority queue (plan_queue: robust
+before fast) and the first is taken, with its approach from q_home clear of the swept
+volume.
+"""
+
+from __future__ import annotations
+
+import functools
+import time
+from dataclasses import dataclass, replace
+
+import numpy as np
+
+from common.attempt import (APPROACH_MIN, EXEC_OVERHEAD, QUEUE_LIMIT_NEAR, QUEUE_SINGULAR_NEAR,
+                            RUN_LIMIT, START_SLACK, TIME_MARGIN, TRAVERSAL_MIN)
+from common.contracts import PerceptionResult, PlanningResult, Prediction, TurntableModel
+from common.runlog import Log, PhaseFailed, deg, mm
+from execution.timing import RobotTiming
+from common.hoop_pose import FACE_NAMES
+from planning import spinning
+from planning.spinning import plan_spinning
+from planning.reachability import MAP_PATH, ReachabilityMap
+from planning.soft_collision import SoftScene
+from planning.uncertainty import Margins
+from planning.wire import wire_path
+
+
+@dataclass
+class AttemptClock:
+    """What decides whether a plan ends in time: the timing and turntable models, the
+    program's start (t_base) and the log."""
+
+    timing: RobotTiming
+    model: TurntableModel
+    t_base: float
+    log: Log
+
+    @property
+    def t_limit(self) -> float:
+        """The attempt's end: the program start + RUN_LIMIT."""
+        return self.t_base + RUN_LIMIT
+
+
+def predicted_end(timing, model: TurntableModel, theta_start: float, result,
+                  t_now: float) -> float:
+    """When a plan would end if execution started now: the approach, the executor's
+    overheads, the wait for its start angle, its traversal [s, time.monotonic()]."""
+    t_ready = t_now + EXEC_OVERHEAD + timing.path_duration(result.approach)
+    ahead = ((theta_start - model.theta_at(t_ready)) * model.direction) % (2 * np.pi)
+    wait = ahead / model.omega
+    if wait < START_SLACK:  # a little late and the start angle is gone: a turn later
+        wait += 2 * np.pi / model.omega  # (lab 2026-11-27: run 160444, +28 s)
+    return t_ready + wait + float(result.arrivals[-1])
+
+
+def accept_plan(clock: AttemptClock, theta, r) -> bool:
+    """Whether a plan found ends in time (else it is logged as too late)."""
+    end = predicted_end(clock.timing, clock.model, theta, r, time.monotonic())
+    if end > clock.t_limit - TIME_MARGIN:
+        clock.log(f"  end angle {deg(r.theta_end if hasattr(r, 'theta_end') else 0.0)}: plan "
+                  f"found, but predicted to end {end - clock.t_base:.0f} s after the start: too late")
+        return False
+    return True
+
+
+def score_window(clock: AttemptClock, theta, r) -> float:
+    """How long to wait for other plans: at most BW_SCORE_WINDOW, and never so long
+    that this plan misses its start angle (its end would jump a turn) or the limit."""
+    now = time.monotonic()
+    end = predicted_end(clock.timing, clock.model, theta, r, now)
+    t_go = end - float(r.arrivals[-1])
+    approach = clock.timing.path_duration(r.approach)
+    to_start = t_go - (now + EXEC_OVERHEAD + approach)  # until its angle comes round
+    return min(spinning.BW_SCORE_WINDOW, to_start - 1.0, clock.t_limit - TIME_MARGIN - end - 1.0)
+
+
+def plan_queue(clock: AttemptClock, usable):
+    """The priority queue of the plans (user, 2026-11-28): the robust and fast first.
+
+    Groups in this order: [fast, far from singularities], [fast, near], [slow, far],
+    [slow, near], and last, only for the worst case, the plans within
+    QUEUE_LIMIT_NEAR of a joint limit (the executor's corrections could run them into
+    it). Fast = predicted to end within a turn of the soonest plan; near a
+    singularity = sigma_min below QUEUE_SINGULAR_NEAR. Inside a group: the largest
+    least clearance beyond the hoop margin first, then the sooner end."""
+    now = time.monotonic()
+    period = 2 * np.pi / clock.model.omega
+    items = []
+    for theta, r in usable:
+        r.predicted_end = predicted_end(clock.timing, clock.model, theta, r, now)
+        items.append((theta, r))
+    soonest = min(r.predicted_end for _, r in items)
+    for _, r in items:
+        sigma, room = r.quality
+        r.queue_groups = (bool(room < QUEUE_LIMIT_NEAR),
+                          bool(r.predicted_end > soonest + period),
+                          bool(sigma < QUEUE_SINGULAR_NEAR))
+    # inside a group: the most clearance (to 0.1 mm), then the sooner end
+    return sorted(items, key=lambda u: (u[1].queue_groups,
+                                        -round(u[1].min_clearance, 4), u[1].predicted_end))
+
+
+def log_progress(log: Log, theta_end, r) -> None:
+    """One end angle's result, as the planner reports it."""
+    quality = getattr(r, "quality", None)
+    log(f"  end angle {deg(theta_end)}: "
+        + (r.reason if r.collision_free and r.reason else
+           'collision free' if r.collision_free else r.reason or 'collides')
+        + f" ({r.seconds:.0f} s)"
+        + (f"; score: Jacobian sigma_min {1000 * quality[0]:.1f} mm, joint-limit margin "
+           f"{np.rad2deg(quality[1]):.1f} deg" if quality else ""))
+
+
+def margins_from_perception(perception: PerceptionResult | None, calibration_sd: float,
+                            model: TurntableModel, log: Log, record: dict) -> Margins | None:
+    """The run's uncertainties -> the margins (k sigma); None without a perception."""
+    if perception is None:
+        return None
+    margins = Margins.from_fit(perception.xy_rmse_m, perception.yaw_rmse_rad, perception.times,
+                               reach=SoftScene(model).task_reach(0.0),
+                               calibration_sd=calibration_sd)
+    log(f"P2: margins from the uncertainties: {margins.describe()}")
+    record["margins"] = {"hoop_puzzle_mm": 1000 * margins.hoop_puzzle,
+                         "joint_limit_deg": float(np.rad2deg(margins.joint_limit)),
+                         "sd_angle_deg": float(np.rad2deg(margins.sd_angle))}
+    return margins
+
+
+def screen_reachability(model: TurntableModel, log: Log, record: dict) -> None:
+    """The reachability map (tools/build_reachability_map.py): a quick screen first."""
+    if not MAP_PATH.exists():
+        return
+    t_map = time.monotonic()
+    reach_ok, reach_text = ReachabilityMap.load().check(model)
+    log(f"P2: reachability map ({1000 * (time.monotonic() - t_map):.0f} ms): {reach_text}")
+    record["reachability"] = reach_text
+    if not reach_ok:
+        raise PhaseFailed(f"unreachable (reachability map): {reach_text}")
+
+
+def planning_deadline(t_base: float, t0: float, log: Log) -> float:
+    """Until when planning may go on so that the rest can still end within RUN_LIMIT."""
+    plan_deadline = t_base + RUN_LIMIT - (APPROACH_MIN + TRAVERSAL_MIN + EXEC_OVERHEAD
+                                          + TIME_MARGIN)
+    log(f"  time: {t0 - t_base:.1f} s used, planning may take up to {plan_deadline - t0:.1f} s "
+        f"(a plan counts only if it is predicted to end within {RUN_LIMIT:.0f} s)")
+    if plan_deadline <= t0:
+        raise PhaseFailed("no time left for planning")
+    return plan_deadline
+
+
+def plan_attempt(kin, perception: PerceptionResult, calibration_sd: float, speed: float,
+                 log: Log, record: dict, t_base: float) -> PlanningResult:
+    """Prokop's planner: the wire backwards in time from end angles (in parallel), then
+    the approach from q_home clear of the swept volume. Planning stops when the rest
+    could no longer finish within RUN_LIMIT of t_base; the plans found (the first one and
+    those within its window) are put in a priority queue (plan_queue: robust before
+    fast) and the first is taken."""
+    model = perception.model
+    timing = RobotTiming(kin, speed)
+    margins = margins_from_perception(perception, calibration_sd, model, log, record)
+    screen_reachability(model, log, record)
+    angles = spinning.end_angles(model)
+    log(f"P2: backwards in time from {len(angles)} end angles "
+        f"({', '.join(deg(a) for a in angles)}), {spinning.BW_WORKERS} processes, speed {speed}")
+    t0 = time.monotonic()
+    plan_deadline = planning_deadline(t_base, t0, log)
+    clock = AttemptClock(timing, model, t_base, log)
+    theta_start, result = plan_spinning(
+        kin, timing, model, progress=functools.partial(log_progress, log),
+        approach_from=kin.q_home, deadline=plan_deadline,
+        order=functools.partial(plan_queue, clock), margins=margins,
+        accept=functools.partial(accept_plan, clock),
+        window=functools.partial(score_window, clock))
+    if result is None:
+        raise PhaseFailed(f"no plan that ends within {RUN_LIMIT:.0f} s "
+                          f"({time.monotonic() - t0:.0f} s of planning)")
+    prediction = record_plan(clock, theta_start, result, t0, record)
+    log_queue(getattr(result, "queue", None), t_base, log, record)
+    if not record["plan"]["end_pose_waits"]:
+        log("  WARNING: no final pose stays clear of the turning puzzle: after the end the "
+            "puzzle will hit the arm (harmless: hollow puzzle on foam, magnetic hoop)")
+
+    log("P2: approach q_home -> the waiting pose, clear of the swept volume")
+    approach, how = result.approach, result.approach_how  # planned with the plan
+    log(f"  {how}")
+    record["approach"] = how
+    # The executor moves through the approach's pre-entry pose(s) to the plan's start and
+    # sends the traversal steps (the first step is the start pose itself).
+    plan = replace(result.plan, steps=result.plan.steps[1:],
+                   approach=[np.asarray(q) for q in approach[1:-1]])
+    # a fine path for judging the ring's motion
+    return PlanningResult(plan, wire_path(4, result.entry), prediction)
+
+
+def record_plan(clock: AttemptClock, theta_start: float, result, t0: float,
+                record: dict) -> Prediction:
+    """The chosen plan: logged, recorded, and its predicted timing (for phase 3's check
+    of EXEC_OVERHEAD: when the prediction was made, its approach time and its start)."""
+    log, t_base = clock.log, clock.t_base
+    record["plan"] = {"seconds": round(time.monotonic() - t0, 1), "theta_start": theta_start,
+                      "waypoints": len(result.qs), "traversal_s": float(result.arrivals[-1]),
+                      "entry_mm": 1000 * result.entry,
+                      "soft_clearance_mm": 1000 * result.min_clearance,
+                      "end_pose_waits": bool(getattr(result, "end_waits", True))}
+    log(f"  plan in {time.monotonic() - t0:.0f} s: start angle {deg(theta_start)}, "
+        f"{len(result.qs)} waypoints, side {FACE_NAMES[result.face]}, entry {mm(result.entry)}, "
+        f"traversal {result.arrivals[-1]:.1f} s, tilts "
+        f"{np.round(np.rad2deg(result.orientations[:, 1])).astype(int).tolist()} deg, least "
+        f"soft clearance {mm(result.min_clearance)}")
+    t_pred = time.monotonic()
+    end = predicted_end(clock.timing, clock.model, theta_start, result, t_pred)
+    log(f"  predicted end {end - t_base:.1f} s after the start (limit {RUN_LIMIT:.0f} s)")
+    prediction = Prediction(
+        end_s=round(end - t_base, 1), made_at_s=round(t_pred - t_base, 3),
+        approach_model_s=round(clock.timing.path_duration(result.approach), 3),
+        start_s=round(end - float(result.arrivals[-1]) - t_base, 3))
+    record["plan"].update(predicted_end_s=prediction.end_s, predicted_at_s=prediction.made_at_s,
+                          approach_model_s=prediction.approach_model_s,
+                          predicted_start_s=prediction.start_s)
+    return prediction
+
+
+def log_queue(queue, t_base: float, log: Log, record: dict) -> None:
+    """The plan queue, logged and recorded (first = chosen)."""
+    if not queue:
+        return
+    log(f"  the queue of {len(queue)} plan(s) (near the joint limits last; fast before "
+        f"slow; far from singularities first; then the most clearance):")
+    record["plan"]["queue"] = []
+    for i, (theta_q, r) in enumerate(queue):
+        near_limit, slow, singular = r.queue_groups
+        sigma, room = r.quality
+        log(f"    {i + 1}. end angle {deg(r.theta_end)}: "
+            f"{'slow' if slow else 'fast'}, {'NEAR' if singular else 'far from'} a "
+            f"singularity (sigma_min {1000 * sigma:.1f} mm), "
+            f"{'NEAR THE JOINT LIMITS, ' if near_limit else ''}joint room "
+            f"{np.rad2deg(room):.1f} deg, least clearance {mm(r.min_clearance)} beyond "
+            f"the margin, ends {r.predicted_end - t_base:.1f} s after the start")
+        record["plan"]["queue"].append({
+            "end_angle_deg": float(np.rad2deg(r.theta_end)), "slow": slow,
+            "near_singularity": singular, "near_joint_limit": near_limit,
+            "sigma_min_mm": 1000 * sigma, "joint_room_deg": float(np.rad2deg(room)),
+            "clearance_mm": 1000 * r.min_clearance,
+            "predicted_end_s": round(r.predicted_end - t_base, 1)})
