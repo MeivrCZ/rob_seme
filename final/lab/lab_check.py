@@ -17,6 +17,10 @@ period, the motion profile, the delays, blending and the camera timing):
                            Vojtech's camera tracker against the fit (drift, lost markers)
     fov         no motion  the camera's view of the work area: move the base around,
                            every second which markers are seen and where
+    waitpose    MOVES      a run's logged waiting pose against the real puzzle: the robot
+                           goes there (turntable stopped), the turntable is turned by
+                           hand, every second the model's gap at the angle the camera
+                           sees; measure the real gap at the closest point
 
 Usage, from the repo root (on the station PC; --sim: the same against the standalone
 simulator, to try the script first):
@@ -26,6 +30,7 @@ simulator, to try the script first):
     uv run final/lab/lab_check.py timing [--sim]
     uv run final/lab/lab_check.py turntable --calibration FILE [--sim]
     uv run final/lab/lab_check.py fov [--calibration FILE] [--sim]
+    uv run final/lab/lab_check.py waitpose --run 20261201_172711 [--calibration FILE] [--sim]
 
 Safety (real robot): the script NEVER homes (homing is not collision checked): home
 the robot by hand first and leave it in q_home; the script refuses to start
@@ -709,20 +714,205 @@ def cmd_fov(args, log: Log) -> dict:
         return {"samples": rows}
 
 
+# --- waitpose ---
+# A run's waiting pose against the real puzzle (lab 2026-12-01: the open end hit the
+# hoop's side in a waiting pose the soft model gave 16.6 mm against the whole swept
+# volume, so the geometry is off somewhere). The robot goes to the logged waiting pose
+# along the run's kind of approach (planning.approach, clear of the swept volume) with
+# the turntable STOPPED; the operator then turns the turntable by hand; every second the
+# camera gives the turntable's angle, and the check prints the model's gap of the
+# waiting pose at that angle (no margins) for comparison with a caliper / feeler gauge.
+
+WAIT_SPEED = 0.2  # the moves to the waiting pose and back (low)
+WAIT_TABLE_STEP = 15.0  # deg, the gap table printed first
+
+
+def load_run(run: str) -> tuple[Path, dict]:
+    """A run_solver folder (a path, or a name under results/runs) and its summary.json."""
+    folder = Path(run)
+    if not folder.exists():
+        folder = paths.RUNS / run
+    path = folder / "summary.json"
+    if not path.exists():
+        raise SystemExit(f"no summary.json in {folder}")
+    return folder, json.loads(path.read_text(encoding="utf-8"))
+
+
+def run_waiting(summary: dict):
+    """The run's fitted model, its waiting pose [rad], start angle [rad], entry [m] and
+    hoop-puzzle margin [m]."""
+    from common.contracts import TurntableModel
+    m = summary["phases"]["Phase 1: turntable model"]["model"]
+    p2 = summary["phases"]["Phase 2: plan"]
+    plan = p2["plan"]
+    if "q_wait_deg" not in plan:
+        raise SystemExit("this run has no waiting pose in its summary (runs from b9c7295 on)")
+    model = TurntableModel(axis_xy=np.array(m["axis_xy"]), base_offset=np.array(m["base_offset"]),
+                           base_yaw=float(m["base_yaw"]), direction=int(m["direction"]),
+                           omega=float(m["omega"]))
+    margin = p2.get("margins", {}).get("hoop_puzzle_mm", 3.0) / 1000
+    return (model, D(np.array(plan["q_wait_deg"], float)), float(plan["theta_start"]),
+            float(plan["entry_mm"]) / 1000, margin)
+
+
+def theta_from_base(model, xy: np.ndarray, yaw: float) -> tuple[float, float]:
+    """The turntable angle at which the model's base has the measured yaw (0.1 deg), and
+    how far the measured base is from the model's base there [m] (the placement check)."""
+    grid = np.deg2rad(np.arange(0.0, 360.0, 0.1))
+    yaws = np.array([np.arctan2(T[1, 0], T[0, 0]) for T in map(model.base_T, grid)])
+    k = int(np.argmin(np.abs(np.angle(np.exp(1j * (yaws - yaw))))))
+    return float(grid[k]), float(np.linalg.norm(model.base_T(grid[k])[:2, 3] - xy))
+
+
+def relative_deg(model, theta: float, theta_start: float) -> float:
+    """How far the turntable is before (+) its start angle, in its turning direction [deg]."""
+    return float(np.rad2deg(((theta_start - theta) * model.direction) % (2 * np.pi)))
+
+
+def wait_gap_table(scene, model, q: np.ndarray, theta_start: float, log: Log) -> None:
+    """The model's gap of the waiting pose at every WAIT_TABLE_STEP before the start."""
+    log(f"\nthe model's gap of the waiting pose (no margins; degrees of turn before the "
+        f"start angle {np.rad2deg(theta_start):+.1f} deg):")
+    rows = []
+    for back in np.arange(0.0, 360.0, WAIT_TABLE_STEP):
+        c = scene.clearance(q, theta_start - model.direction * np.deg2rad(back))
+        rows.append((c.distance, back))
+        log(f"  {back:5.0f} deg before: {1000 * c.distance:6.1f} mm  ({c.pair[0]} vs {c.pair[1]})")
+    d, back = min(rows)
+    log(f"  -> closest {1000 * d:.1f} mm at {back:.0f} deg before the start: turn the "
+        f"turntable there by hand and measure the real gap")
+
+
+def waitpose_setup(args, sim, model, theta_start: float, summary: dict):
+    """The calibration; on the simulator the run's placement, the turntable half a turn
+    away from the start angle, standing."""
+    from perception.homography import Homography
+    if sim is not None:
+        from common.placement import Placement
+        sim.set_placement(Placement(np.array(model.axis_xy), np.array(model.base_offset),
+                                    model.base_yaw))
+        sim.set_turntable(theta_start + np.pi, 0.0)
+        return simulated_calibration()
+    cal = args.calibration or summary.get("args", {}).get("calibration")
+    if not cal:
+        raise SystemExit("--calibration FILE needed (the run names none)")
+    cal = Path(cal)
+    if not cal.exists():
+        cal = paths.ROOT.parent / cal  # the run's path, relative to the repo root
+    return Homography.load(cal)
+
+
+def move_along(robot, qs: list, log: Log) -> None:
+    """Moves through @qs one by one, each to a standstill."""
+    for q in qs:
+        robot.move_to_q(q)
+        robot.wait_for_motion_stop()
+    log(f"  at {np.rad2deg(robot.get_q()).round(1).tolist()} deg")
+
+
+def watch_wait_gap(robot, sim, model, scene, q, theta_start, calibration, args, log) -> list:
+    """Every second: the turntable's angle from the base markers, the model's gap of the
+    waiting pose there, and how far the base is from the run's model (Ctrl+C ends)."""
+    from perception.aruco_block_detector import ArucoBlockDetector
+    from perception.turntable_orbit import MARKER_HEIGHT_ABOVE_TABLE_M, measure_base
+    detector = ArucoBlockDetector()
+    marker_z = calibration.table_z_m + MARKER_HEIGHT_ABOVE_TABLE_M
+    rows = []
+    n = args.images if args.sim else 10 ** 9
+    try:
+        for _ in range(n):
+            t0 = time.monotonic()
+            image = robot.grab_image()
+            t = time.monotonic() - robot.camera_delay
+            m = None if image is None else measure_base(image, t, detector, calibration, marker_z)
+            if m is None:
+                log(f"  {datetime.now():%H:%M:%S}: no markers")
+            else:
+                theta, off = theta_from_base(model, m.xy, m.yaw)
+                c = scene.clearance(q, theta)
+                row = {"t": t, "theta_deg": float(np.rad2deg(theta)),
+                       "before_start_deg": relative_deg(model, theta, theta_start),
+                       "gap_mm": 1000 * c.distance, "pair": list(c.pair),
+                       "base_off_model_mm": 1000 * off}
+                text = (f"  {datetime.now():%H:%M:%S}: {row['before_start_deg']:5.1f} deg before "
+                        f"the start: model gap {row['gap_mm']:6.1f} mm ({c.pair[0]} vs "
+                        f"{c.pair[1]}); base {row['base_off_model_mm']:.1f} mm off the run's model")
+                if sim is not None:
+                    err = np.angle(np.exp(1j * (theta - sim.truth_angle(t))))
+                    row["theta_error_deg"] = float(np.rad2deg(err))
+                    text += f"; angle error {np.rad2deg(err):+.1f} deg (truth)"
+                log(text)
+                rows.append(row)
+            time.sleep(max(0.0, 1.0 - (time.monotonic() - t0)))
+    except KeyboardInterrupt:
+        log("  (stopped)")
+    return rows
+
+
+def cmd_waitpose(args, log: Log) -> dict:
+    """A run's waiting pose against the real puzzle: there with the turntable stopped,
+    then the model's gap at the angle the camera sees while the turntable is turned by
+    hand; back to q_home."""
+    from execution.timing import RobotTiming
+    from planning.approach import plan_approach
+    from planning.soft_collision import SoftScene
+    if not args.run:
+        raise SystemExit("--run RUN needed (a run_solver folder or its name under results/runs)")
+    folder, summary = load_run(args.run)
+    model, q_wait, theta_start, entry, margin = run_waiting(summary)
+    log(f"run {folder.name}: waiting pose {np.rad2deg(q_wait).round(1).tolist()} deg, entry "
+        f"{1000 * entry:.0f} mm, start angle {np.rad2deg(theta_start):+.1f} deg; the placement "
+        f"must be the run's (the base not moved since)")
+    exact = SoftScene(model, margin=0.0, hoop_puzzle_margin=0.0, hoop_base_margin=0.0)
+    log(f"swept clearance (no margins): {1000 * exact.swept_clearance(q_wait)[0]:.1f} mm")
+    wait_gap_table(exact, model, q_wait, theta_start, log)
+    with connected(args, log) as (robot, sim):
+        calibration = waitpose_setup(args, sim, model, theta_start, summary)
+        timing = RobotTiming(robot, WAIT_SPEED)
+        route, how = plan_approach(robot, SoftScene(model, hoop_puzzle_margin=margin), model,
+                                   theta_start, timing, robot.q_home, q_wait, entry)
+        if route is None:
+            raise SystemExit(f"no approach to the waiting pose: {how}")
+        log(f"\napproach: {how}")
+        confirm(args, f"The turntable STOPPED, the base where it was in the run. The robot "
+                      f"moves at speed {WAIT_SPEED} to the waiting pose ({len(route) - 1} moves).")
+        robot.set_speed_relative(WAIT_SPEED)
+        move_along(robot, route[1:], log)
+        if sim is not None:  # the simulator: the turntable turns instead of a hand
+            from common.contracts import OMEGA
+            sim.set_spin(model.direction * OMEGA)
+        log("\nturn the turntable by hand (slowly) toward the closest angle; every second the "
+            "model's gap there; Ctrl+C when done")
+        rows = watch_wait_gap(robot, sim, model, exact, q_wait, theta_start, calibration, args, log)
+        if sim is not None:
+            sim.set_spin(0.0)
+        note = "" if args.sim else input("\nThe real gap at the closest point [mm] and where "
+                                         "(e.g. '4 mm, open end vs ring side, from above'): ")
+        log(f"note: {note}")
+        confirm(args, "Back to q_home along the approach (turn the puzzle away from the hoop "
+                      "first if it touches).")
+        move_along(robot, route[-2::-1], log)
+        return {"run": folder.name, "q_wait_deg": np.rad2deg(q_wait).tolist(),
+                "theta_start_deg": float(np.rad2deg(theta_start)), "entry_mm": 1000 * entry,
+                "approach": how, "samples": rows, "note": note}
+
+
 CHECKS = {"dims": cmd_dims, "calibrate": cmd_calibrate, "timing": cmd_timing,
-          "turntable": cmd_turntable, "fov": cmd_fov}
+          "turntable": cmd_turntable, "fov": cmd_fov, "waitpose": cmd_waitpose}
 
 
 def main() -> None:
     """Parses the command line, runs the chosen check and writes its summary.json."""
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("check", choices=("dims", "calibrate", "timing", "turntable", "fov"))
+    ap.add_argument("check", choices=tuple(CHECKS))
+    ap.add_argument("--run", help="waitpose: the run_solver folder (or its name under "
+                    "results/runs) whose waiting pose to check")
     ap.add_argument("--sim", action="store_true", help="against the standalone simulator")
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--calibration", type=Path, help="homography JSON (turntable, fov)")
     ap.add_argument("--images", type=int, default=10, help="turntable: images for the fit; "
-                    "fov --sim: how many")
+                    "fov / waitpose --sim: how many")
     ap.add_argument("--track", type=float, default=30.0, help="turntable: tracker seconds")
     ap.add_argument("--ring-fallback", action="store_true",
                     help="calibrate: also use the (less accurate) blue-ring fit where the hole "
