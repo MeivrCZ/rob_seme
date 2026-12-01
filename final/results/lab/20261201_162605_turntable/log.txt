@@ -1,0 +1,1 @@
+lab check 'turntable' (REAL ROBOT); results in /home/dvorapro/Desktop/semestralka/rob_seme/final/results/lab/20261201_162605_turntable

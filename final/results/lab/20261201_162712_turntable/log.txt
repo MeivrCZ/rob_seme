@@ -1,0 +1,17 @@
+lab check 'turntable' (REAL ROBOT); results in /home/dvorapro/Desktop/semestralka/rob_seme/final/results/lab/20261201_162712_turntable
+real robot at q_home
+  image at 979.39: 2 marker(s), base (513.5, -119.6) mm, yaw -61.2 deg
+  image at 980.39: 2 marker(s), base (507.1, -119.5) mm, yaw -74.7 deg
+  image at 981.39: 2 marker(s), base (501.2, -118.4) mm, yaw -87.7 deg
+  image at 982.39: 2 marker(s), base (495.7, -115.7) mm, yaw -100.5 deg
+  image at 983.39: 2 marker(s), base (491.0, -112.0) mm, yaw -112.8 deg
+  image at 984.39: 2 marker(s), base (487.4, -107.2) mm, yaw -125.1 deg
+  image at 985.39: 2 marker(s), base (484.7, -101.4) mm, yaw -138.6 deg
+  image at 986.39: 2 marker(s), base (483.4, -95.5) mm, yaw -151.2 deg
+  image at 987.39: 2 marker(s), base (483.6, -88.9) mm, yaw -165.3 deg
+  image at 988.39: 2 marker(s), base (485.1, -83.4) mm, yaw -176.6 deg
+
+orbit fit from 10 images: axis (510.6, -92.6) mm, offset 27.3 mm, period 28.06 s (E3 stopwatch: 28.00 s), direction -1; residuals 0.23 mm, 0.48 deg
+
+camera tracker for 30 s against the fit (Vojtech's CameraPhaseTracker; the drift = how far the fit alone would be off):
+  tracker - fit: -0.81 deg at the start, -0.04 deg after 30 s (the fit's speed error, about 0.026 deg/s); markers lost 0 time(s); the latest measurement at most 0.33 s old

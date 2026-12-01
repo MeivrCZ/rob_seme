@@ -1,0 +1,53 @@
+{
+  "recorded": 19,
+  "fit": {
+    "training_count": 13,
+    "inlier_count": 13,
+    "rejected_ids": [],
+    "validation_count": 6,
+    "model": "3x4 pinhole projective matrix (normalized DLT)"
+  },
+  "validation": {
+    "subset": "holdout (independent)",
+    "count": 6,
+    "pixel_rmse": 5.077443927690859,
+    "pixel_mean": 4.650572529954377,
+    "pixel_max": 8.024961940691279,
+    "xy_rmse_mm": 1.1492903457350643,
+    "xy_mean_mm": 1.0574511634073975,
+    "xy_max_mm": 1.7369212568552759,
+    "per_point": [
+      {
+        "point_index": 1,
+        "error_px": 5.988872429943258,
+        "error_xy_mm": 1.4637303800499155
+      },
+      {
+        "point_index": 7,
+        "error_px": 3.321089756376729,
+        "error_xy_mm": 0.7966334786801691
+      },
+      {
+        "point_index": 12,
+        "error_px": 1.5355896464279102,
+        "error_xy_mm": 0.35294331548148866
+      },
+      {
+        "point_index": 17,
+        "error_px": 4.856686071968324,
+        "error_xy_mm": 1.0911580947981177
+      },
+      {
+        "point_index": 19,
+        "error_px": 4.1762353343187595,
+        "error_xy_mm": 0.9033204545794192
+      },
+      {
+        "point_index": 25,
+        "error_px": 8.024961940691279,
+        "error_xy_mm": 1.7369212568552759
+      }
+    ]
+  },
+  "path": "/home/dvorapro/Desktop/semestralka/rob_seme/final/data/calibration/homography_20261201_162325.json"
+}

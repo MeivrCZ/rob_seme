@@ -1,0 +1,389 @@
+{
+  "started": "2026-12-01T16:17:41",
+  "sim": false,
+  "host": "rob-crs93",
+  "git": {
+    "head": "3f7cb7e",
+    "subject": "final: the whole repo tidied, by phase",
+    "dirty": false
+  },
+  "calibration": "/home/dvorapro/Desktop/semestralka/rob_seme/final/data/calibration/homography_20261201_162325.json",
+  "steps": {
+    "1": {
+      "skipped": "by the operator"
+    },
+    "2": {
+      "check": "calibrate",
+      "title": "camera calibration (homography)",
+      "started": "2026-12-01T16:21:14",
+      "exit": 0,
+      "folder": "/home/dvorapro/Desktop/semestralka/rob_seme/final/results/lab/20261201_162114_calibrate",
+      "stderr": ">>> Remove the turntable, the base and the puzzle from the work area (the hoop goes down to 75 mm above the table).\n    Enter to start, anything else to abort: \n>>> The hoop visits 27 points at speed 0.2 and returns to q_home.\n    Enter to start, anything else to abort:",
+      "verdict": false,
+      "rows": [
+        {
+          "what": "points recorded",
+          "measured": "19 of 27",
+          "limit": ">= 15",
+          "ok": true
+        },
+        {
+          "what": "held-out RMS [px]",
+          "measured": "5.08",
+          "limit": "< 3",
+          "ok": false
+        },
+        {
+          "what": "held-out RMS in the table plane [mm]",
+          "measured": "1.15",
+          "limit": "< 2",
+          "ok": true
+        },
+        {
+          "what": "RANSAC rejected",
+          "measured": "[]",
+          "limit": "-",
+          "ok": null
+        }
+      ]
+    },
+    "3": {
+      "check": "timing",
+      "title": "timing model on the real robot",
+      "started": "2026-12-01T16:23:38",
+      "exit": 0,
+      "folder": "/home/dvorapro/Desktop/semestralka/rob_seme/final/results/lab/20261201_162338_timing",
+      "stderr": ">>> Timing chain without the camera: 5 small moves near q_home at speed 0.5, back to q_home.\n    Enter to start, anything else to abort: \n>>> Timing chain with a camera thread grabbing: 5 small moves near q_home at speed 0.5, back to q_home.\n    Enter to start, anything else to abort:",
+      "verdict": true,
+      "rows": [
+        {
+          "what": "run 1 (no camera): lateness per move [ms]",
+          "measured": "+3, +1, -1, -2, -3",
+          "limit": "abs(median) <= 30",
+          "ok": true
+        },
+        {
+          "what": "run 1 (no camera): lateness median / spread [ms]",
+          "measured": "-1 / 6",
+          "limit": "the same for all moves",
+          "ok": null
+        },
+        {
+          "what": "run 1 (no camera): move_to_q [ms]",
+          "measured": "0-11",
+          "limit": "<= 60",
+          "ok": true
+        },
+        {
+          "what": "run 1 (no camera): get_q period [ms]",
+          "measured": "51",
+          "limit": "40-80",
+          "ok": true
+        },
+        {
+          "what": "run 2 (camera grabbing): lateness per move [ms]",
+          "measured": "-8, -9, -10, -12, -13",
+          "limit": "abs(median) <= 30",
+          "ok": true
+        },
+        {
+          "what": "run 2 (camera grabbing): lateness median / spread [ms]",
+          "measured": "-10 / 6",
+          "limit": "the same for all moves",
+          "ok": null
+        },
+        {
+          "what": "run 2 (camera grabbing): move_to_q [ms]",
+          "measured": "0-0",
+          "limit": "<= 60",
+          "ok": true
+        },
+        {
+          "what": "run 2 (camera grabbing): get_q period [ms]",
+          "measured": "52",
+          "limit": "40-80",
+          "ok": true
+        },
+        {
+          "what": "run 2 (camera grabbing): grab duration [ms]",
+          "measured": "184",
+          "limit": "note only",
+          "ok": null
+        },
+        {
+          "what": "run 2 - run 1: lateness / move_to_q [ms]",
+          "measured": "-10 / -10",
+          "limit": "within ~20",
+          "ok": true
+        }
+      ]
+    },
+    "4": {
+      "check": "turntable",
+      "title": "perception on the spinning turntable",
+      "started": "2026-12-01T16:27:12",
+      "exit": 0,
+      "folder": "/home/dvorapro/Desktop/semestralka/rob_seme/final/results/lab/20261201_162712_turntable",
+      "stderr": ">>> The turntable spinning, the base with the puzzle on it, in the camera's view. Nothing moves the robot.\n    Enter to start, anything else to abort:",
+      "verdict": true,
+      "rows": [
+        {
+          "what": "detections",
+          "measured": "10 of 10",
+          "limit": ">= 8",
+          "ok": true
+        },
+        {
+          "what": "period [s]",
+          "measured": "28.06",
+          "limit": "27.9-28.1",
+          "ok": true
+        },
+        {
+          "what": "xy residual [mm]",
+          "measured": "0.23",
+          "limit": "< 2",
+          "ok": true
+        },
+        {
+          "what": "yaw residual [deg]",
+          "measured": "0.48",
+          "limit": "< 1",
+          "ok": true
+        },
+        {
+          "what": "tracker - fit drift [deg/s]",
+          "measured": "0.0257",
+          "limit": "< 0.03",
+          "ok": true
+        },
+        {
+          "what": "markers lost",
+          "measured": "0",
+          "limit": "any",
+          "ok": null
+        },
+        {
+          "what": "axis [mm] / offset [mm] / direction",
+          "measured": "(510.6, -92.6) / 27.3 / -1",
+          "limit": "matches by eye",
+          "ok": null
+        }
+      ],
+      "by_eye": ""
+    },
+    "5": {
+      "skipped": "by the operator"
+    },
+    "6": {
+      "check": "dryrun",
+      "title": "solver dry run (perception + planning, no motion)",
+      "started": "2026-12-01T16:28:13",
+      "exit": 0,
+      "folder": "/home/dvorapro/Desktop/semestralka/rob_seme/final/results/runs/20261201_162814",
+      "stderr": "",
+      "verdict": true,
+      "rows": [
+        {
+          "what": "Phase 1: turntable model",
+          "measured": "ok, 29.2 s",
+          "limit": "ok",
+          "ok": true
+        },
+        {
+          "what": "Phase 2: plan",
+          "measured": "ok, 12.58 s",
+          "limit": "ok",
+          "ok": true
+        },
+        {
+          "what": "result",
+          "measured": "all phases ran",
+          "limit": "all phases ran",
+          "ok": null
+        },
+        {
+          "what": "orbit",
+          "measured": "P1.3: fit_orbit",
+          "limit": "-",
+          "ok": null
+        },
+        {
+          "what": "margins from the uncertainties",
+          "measured": "P2: margins from the uncertainties: hoop-puzzle 5.6 mm, joint limits 6.9 deg (k = 2: angle sd 1.22 deg incl. speed sd 0.049 deg/s over 12 s and uneven turn 0.71 deg, position sd 0.41 mm, calibration 1.15 mm, reach 115 mm, dimensions sd 0.58 mm)",
+          "limit": "-",
+          "ok": null
+        },
+        {
+          "what": "reachability map",
+          "measured": "P2: reachability map (36 ms): checkpoints reachable in 74, 80, 100, 100, 100, 100, 100 % of the turntable's angles; start angles from which all are reachable in time: 70 %",
+          "limit": "-",
+          "ok": null
+        },
+        {
+          "what": "predicted end",
+          "measured": "predicted end 87.8 s after the start (limit 120 s)",
+          "limit": "-",
+          "ok": null
+        },
+        {
+          "what": "predicted end [s]",
+          "measured": "87.8",
+          "limit": "< 120 minus the margin",
+          "ok": true
+        }
+      ]
+    },
+    "7": {
+      "check": "overhead",
+      "title": "phase 3's time before the wait (EXEC_OVERHEAD)",
+      "started": "2026-12-01T16:29:20",
+      "exit": 0,
+      "folder": "/home/dvorapro/Desktop/semestralka/rob_seme/final/results/runs/20261201_163226",
+      "runs": [
+        {
+          "camera_ready_wait_s": 0.0,
+          "ready_after_start_s": 56.17,
+          "overhead_s": 0.05,
+          "exec_overhead_assumed_s": 1.0,
+          "approach_s": 4.46,
+          "approach_model_s": 4.506,
+          "start_vs_prediction_s": 0.3,
+          "success": true,
+          "reason": "stopped before the traversal",
+          "steps_sent": 0,
+          "end_after_start_s": 86.0,
+          "ok": true,
+          "seconds": 34.35,
+          "result": "all phases ran"
+        },
+        {
+          "camera_ready_wait_s": 0.0,
+          "ready_after_start_s": 63.49,
+          "overhead_s": 0.03,
+          "exec_overhead_assumed_s": 1.0,
+          "approach_s": 4.56,
+          "approach_model_s": 4.625,
+          "start_vs_prediction_s": 0.33,
+          "success": true,
+          "reason": "stopped before the traversal",
+          "steps_sent": 0,
+          "end_after_start_s": 81.3,
+          "ok": true,
+          "seconds": 22.49,
+          "result": "all phases ran"
+        },
+        {
+          "camera_ready_wait_s": 0.0,
+          "ready_after_start_s": 51.61,
+          "overhead_s": 0.01,
+          "exec_overhead_assumed_s": 1.0,
+          "approach_s": 7.61,
+          "approach_model_s": 7.69,
+          "start_vs_prediction_s": -28.13,
+          "success": true,
+          "reason": "stopped before the traversal",
+          "steps_sent": 0,
+          "end_after_start_s": 61.1,
+          "ok": true,
+          "seconds": 17.21,
+          "result": "all phases ran"
+        }
+      ],
+      "folders": [
+        "/home/dvorapro/Desktop/semestralka/rob_seme/final/results/runs/20261201_162930",
+        "/home/dvorapro/Desktop/semestralka/rob_seme/final/results/runs/20261201_163059",
+        "/home/dvorapro/Desktop/semestralka/rob_seme/final/results/runs/20261201_163226"
+      ],
+      "verdict": true,
+      "rows": [
+        {
+          "what": "run 1: beyond the modelled approach [s]",
+          "measured": "0.05",
+          "limit": "<= EXEC_OVERHEAD 1",
+          "ok": true
+        },
+        {
+          "what": "run 1: camera tracker, still waited for in phase 3 [s]",
+          "measured": "0.00",
+          "limit": "~0 (started after perception)",
+          "ok": null
+        },
+        {
+          "what": "run 1: approach real / model [s]",
+          "measured": "4.46 / 4.51",
+          "limit": "note only",
+          "ok": null
+        },
+        {
+          "what": "run 1: the start against the prediction [s]",
+          "measured": "+0.3",
+          "limit": "on time or whole turns early, within 1 (late = missed; a turn = 28)",
+          "ok": true
+        },
+        {
+          "what": "run 2: beyond the modelled approach [s]",
+          "measured": "0.03",
+          "limit": "<= EXEC_OVERHEAD 1",
+          "ok": true
+        },
+        {
+          "what": "run 2: camera tracker, still waited for in phase 3 [s]",
+          "measured": "0.00",
+          "limit": "~0 (started after perception)",
+          "ok": null
+        },
+        {
+          "what": "run 2: approach real / model [s]",
+          "measured": "4.56 / 4.62",
+          "limit": "note only",
+          "ok": null
+        },
+        {
+          "what": "run 2: the start against the prediction [s]",
+          "measured": "+0.3",
+          "limit": "on time or whole turns early, within 1 (late = missed; a turn = 28)",
+          "ok": true
+        },
+        {
+          "what": "run 3: beyond the modelled approach [s]",
+          "measured": "0.01",
+          "limit": "<= EXEC_OVERHEAD 1",
+          "ok": true
+        },
+        {
+          "what": "run 3: camera tracker, still waited for in phase 3 [s]",
+          "measured": "0.00",
+          "limit": "~0 (started after perception)",
+          "ok": null
+        },
+        {
+          "what": "run 3: approach real / model [s]",
+          "measured": "7.61 / 7.69",
+          "limit": "note only",
+          "ok": null
+        },
+        {
+          "what": "run 3: the start against the prediction [s]",
+          "measured": "-28.1",
+          "limit": "on time or whole turns early, within 1 (late = missed; a turn = 28)",
+          "ok": true
+        },
+        {
+          "what": "worst beyond the modelled approach [s]",
+          "measured": "0.05",
+          "limit": "<= EXEC_OVERHEAD 1",
+          "ok": true
+        },
+        {
+          "what": "suggested EXEC_OVERHEAD [s] (worst + 0.5, to 0.5 s)",
+          "measured": "1.0",
+          "limit": "run_solver.py",
+          "ok": null
+        }
+      ],
+      "note": "first one touched puzzle on waiting for the phase to align, second straight up blocked it"
+    }
+  },
+  "notes": []
+}
