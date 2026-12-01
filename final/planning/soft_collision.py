@@ -555,11 +555,17 @@ class SoftScene:
         self._swept = (Boxes(np.array(c), np.array(R), np.array(h)), np.array(is_puzzle), names)
         return self._swept
 
-    def swept_clearance(self, q: np.ndarray) -> tuple[float, tuple[str, str]]:
+    def swept_clearance(self, q: np.ndarray, hoop_puzzle_margin: float | None = None
+                        ) -> tuple[float, tuple[str, str]]:
         """Least distance of the arm to the volume the task sweeps in a full turn.
 
         For a pose the robot holds while the turntable turns (waiting for the
         puzzle to come round). Margins as in clearance(); a lower bound.
+
+        Args:
+            q: Configuration [rad].
+            hoop_puzzle_margin: The hoop's margin against the swept puzzle instead of
+                the scene's (moves.WAIT_MARGIN for a waiting pose).
 
         Returns:
             Distance [m] (<= 0: too close) and the pair (arm box, swept body).
@@ -572,8 +578,9 @@ class SoftScene:
         ia = np.repeat(leaves, n_cyl * k)
         ib = np.tile(np.arange(n_cyl * k), len(leaves))
         gaps = box_gaps(arm, swept, ia, ib).reshape(len(leaves), n_cyl, k).max(axis=2)
+        hp = self.hoop_puzzle_margin if hoop_puzzle_margin is None else hoop_puzzle_margin
         margin = np.where(self._arm_is_hoop[leaves][:, None] & is_puzzle[None, :],
-                          self.hoop_puzzle_margin, self.margin)
+                          hp, self.margin)
         gaps = gaps - margin
         a, b = np.unravel_index(int(np.argmin(gaps)), gaps.shape)
         return float(gaps[a, b]), (str(self.arm.name[leaves[a]]), names[b])

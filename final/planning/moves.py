@@ -176,6 +176,24 @@ def check_moves(scene: SoftScene, angle: Callable[[float], float], omega: float,
     return checks, arrivals
 
 
+# The hoop's margin against the volume the puzzle sweeps, for a pose the robot holds
+# while the puzzle turns (the waiting pose). Larger than the hoop-puzzle margin: the
+# whole turn passes the hoop, so the wobble of the turntable, the puzzle leaning on its
+# foam, the robot's absolute accuracy and the bend's real shape all count at some angle.
+# Lab 2026-12-01: three waiting poses with 6-9 mm (soft model) touched the puzzle (the
+# open end slid across the hoop / ran into its side; the bend scraped through it); the
+# next entry distance out had 22-23 mm in each case.
+WAIT_MARGIN = 0.015  # m
+
+
 def waits_free(scene: SoftScene, q: np.ndarray, theta: float) -> bool:
-    """Whether the robot can hold q while the task turns (free now and of the swept volume)."""
-    return scene.clearance(q, theta).free and scene.swept_clearance(q)[0] > 0
+    """Whether the robot can hold q while the task turns: free now, and the hoop
+    WAIT_MARGIN clear of the volume the puzzle sweeps (the rest: the scene's margins)."""
+    return (scene.clearance(q, theta).free
+            and scene.swept_clearance(q, hoop_puzzle_margin=WAIT_MARGIN)[0] > 0)
+
+
+def wait_gap(scene: SoftScene, q: np.ndarray) -> tuple[float, tuple[str, str]]:
+    """A waiting pose's room: the least swept clearance with the hoop's margin 0 (the
+    other bodies keep the scene's margins) [m] and the pair (for the log)."""
+    return scene.swept_clearance(q, hoop_puzzle_margin=0.0)

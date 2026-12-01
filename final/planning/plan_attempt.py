@@ -207,6 +207,14 @@ def record_plan(clock: AttemptClock, theta_start: float, result, t0: float,
                       "entry_mm": 1000 * result.entry,
                       "soft_clearance_mm": 1000 * result.min_clearance,
                       "end_pose_waits": bool(getattr(result, "end_waits", True))}
+    from planning.moves import WAIT_MARGIN, wait_gap
+    q_wait = np.asarray(result.qs[0], float)
+    gap, pair = wait_gap(SoftScene(clock.model), q_wait)
+    record["plan"].update(q_wait_deg=np.rad2deg(q_wait).round(2).tolist(),
+                          wait_gap_mm=round(1000 * gap, 1), wait_gap_pair=list(pair))
+    log(f"  waiting pose {np.rad2deg(q_wait).round(1).tolist()} deg: least swept clearance "
+        f"{mm(gap)} ({pair[0]} vs {pair[1]}; the hoop needs > {mm(WAIT_MARGIN)} from the "
+        f"swept puzzle, the rest is beyond the scene's margins)")
     log(f"  plan in {time.monotonic() - t0:.0f} s: start angle {deg(theta_start)}, "
         f"{len(result.qs)} waypoints, side {FACE_NAMES[result.face]}, entry {mm(result.entry)}, "
         f"traversal {result.arrivals[-1]:.1f} s, tilts "

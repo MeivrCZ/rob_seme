@@ -137,3 +137,31 @@ def test_end_pose_keeps_the_ring_off_the_base():
     assert end_pose_ok(level)
     tilted = level @ _rx(np.deg2rad(30))  # the rim dips ~17 mm: too close to the base
     assert ring_bottom_above_pad(tilted) < END_MIN_BOTTOM and not end_pose_ok(tilted)
+
+
+def test_waiting_poses_keep_the_wait_margin_from_the_swept_puzzle():
+    # Lab 2026-12-01, run 20261201_164302: the planner waited at entry 30 mm with ~7 mm
+    # to the bend's swept circle and the bend scraped through the hoop. With WAIT_MARGIN
+    # no pose at 30 mm may wait there; at 50 mm some still can.
+    from ctu_crs import CRS93
+    from common.contracts import TurntableModel
+    from common.hoop_pose import candidates, orientation_grid
+    from planning.moves import WAIT_MARGIN, wait_gap, waits_free
+    from planning.soft_collision import SoftScene
+    model = TurntableModel(axis_xy=np.array([0.58308, -0.18126]),
+                           base_offset=np.array([0.03967, -0.02914]), base_yaw=2.51265,
+                           direction=1, omega=0.22284)
+    theta, kin = 1.05145, CRS93(tty_dev=None)
+    scene = SoftScene(model, hoop_puzzle_margin=0.0067)
+
+    def poses(entry):
+        qs, _ = candidates(kin, model.checkpoint_T(wire_path(0, entry), 0, theta),
+                           orientation_grid(), face=-1)
+        return [q for q in qs[::4] if scene.clearance(q, theta).free]
+
+    at_30 = poses(0.03)
+    # the old check (the hoop-puzzle margin) let some wait at 30 mm; WAIT_MARGIN does not
+    assert any(scene.swept_clearance(q)[0] > 0 for q in at_30)
+    assert not any(waits_free(scene, q, theta) for q in at_30)
+    assert max(wait_gap(scene, q)[0] for q in at_30) < WAIT_MARGIN
+    assert any(waits_free(scene, q, theta) for q in poses(0.05))
