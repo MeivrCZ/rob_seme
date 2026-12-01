@@ -1,0 +1,74 @@
+Run folder: /home/dvorapro/Desktop/semestralka/rob_seme/final/results/runs/20261201_174315
+
+=== Phase 1: turntable model ===
+P1.2: 29 images, 1.0 s apart
+  frame 00: 1 marker(s), xy [0.3847 0.1066], yaw -72.80 deg
+  frame 01: 1 marker(s), xy [0.3878 0.1081], yaw -60.28 deg
+  frame 02: 2 marker(s), xy [0.3902 0.1097], yaw -47.66 deg
+  frame 03: 2 marker(s), xy [0.3925 0.1125], yaw -33.71 deg
+  frame 04: 1 marker(s), xy [0.3933 0.1155], yaw -20.32 deg
+  frame 05: 1 marker(s), xy [0.3939 0.1192], yaw -7.78 deg
+  frame 06: 1 marker(s), xy [0.3941 0.1227], yaw +4.90 deg
+  frame 07: 1 marker(s), xy [0.3933 0.1258], yaw +17.95 deg
+  frame 08: 1 marker(s), xy [0.3916 0.129 ], yaw +30.83 deg
+  frame 09: 1 marker(s), xy [0.3894 0.1314], yaw +43.93 deg
+  frame 10: 1 marker(s), xy [0.3867 0.1333], yaw +56.72 deg
+  frame 11: 1 marker(s), xy [0.384  0.1345], yaw +69.35 deg
+  frame 12: 1 marker(s), xy [0.3811 0.1352], yaw +82.24 deg
+  frame 13: 1 marker(s), xy [0.3779 0.1351], yaw +95.02 deg
+  frame 14: 1 marker(s), xy [0.3746 0.1341], yaw +107.36 deg
+  frame 15: 1 marker(s), xy [0.3717 0.1328], yaw +120.27 deg
+  frame 16: no markers
+  frame 17: no markers
+  frame 18: 1 marker(s), xy [0.3655 0.1253], yaw +158.59 deg
+  frame 19: 1 marker(s), xy [0.365  0.1221], yaw +171.34 deg
+  frame 20: 1 marker(s), xy [0.3651 0.1187], yaw -175.97 deg
+  frame 21: 1 marker(s), xy [0.3656 0.1155], yaw -163.32 deg
+  frame 22: 1 marker(s), xy [0.3676 0.1126], yaw -150.86 deg
+  frame 23: 1 marker(s), xy [0.3693 0.1099], yaw -138.11 deg
+  frame 24: 1 marker(s), xy [0.3713 0.108 ], yaw -125.56 deg
+  frame 25: 1 marker(s), xy [0.3742 0.1066], yaw -113.01 deg
+  frame 26: 1 marker(s), xy [0.3774 0.1057], yaw -100.36 deg
+  frame 27: 1 marker(s), xy [0.3813 0.1057], yaw -87.60 deg
+  frame 28: 1 marker(s), xy [0.3842 0.1063], yaw -74.50 deg
+P1.3: fit_orbit
+  axis [0.3795 0.1204], offset [ 0.0048 -0.014 ] (r = 14.8 mm), base_yaw -73.95 deg, direction +1, period 28.14 s; residuals 0.4 mm, +0.65 deg
+(Phase 1: turntable model: 29.2 s)
+P3.1 early: the camera tracker started (it confirms the rotation while the plan is computed)
+
+=== Phase 2: plan ===
+P2: margins from the uncertainties: hoop-puzzle 5.0 mm, joint limits 6.7 deg (k = 2: angle sd 1.18 deg incl. speed sd 0.049 deg/s over 12 s and uneven turn 0.65 deg, position sd 0.35 mm, calibration 1.15 mm, reach 103 mm, dimensions sd 0.58 mm)
+P2: reachability map (34 ms): checkpoints reachable in 83, 91, 100, 100, 100, 100, 100 % of the turntable's angles; start angles from which all are reachable in time: 79 %
+P2: backwards in time from 6 end angles (+91.44 deg, +121.44 deg, +61.44 deg, +151.44 deg, +31.44 deg, -178.56 deg), 6 processes, speed 0.5
+  time: 31.0 s used, planning may take up to 79.0 s (a plan counts only if it is predicted to end within 120 s)
+  end angle +61.44 deg: collision free (9 s); score: Jacobian sigma_min 40.2 mm, joint-limit margin 12.9 deg
+  end angle +121.44 deg: collision free (8 s); score: Jacobian sigma_min 24.3 mm, joint-limit margin 12.2 deg
+  end angle +91.44 deg: collision free (9 s); score: Jacobian sigma_min 29.1 mm, joint-limit margin 15.0 deg
+  waiting pose [-9.5, -61.8, -65.7, 75.2, -92.8, 136.4] deg: least swept clearance 22.4 mm (hoop_ring_6 vs puzzle_top_bar (swept); the hoop needs > 15.0 mm from the swept puzzle, the rest is beyond the scene's margins)
+  plan in 17 s: start angle -13.28 deg, 8 waypoints, side B, entry 30.0 mm, traversal 5.9 s, tilts [20, 20, 20, 20, 20, 20, 0] deg, least soft clearance 2.6 mm
+  predicted end 91.8 s after the start (limit 120 s)
+  the queue of 3 plan(s) (near the joint limits last; fast before slow; far from singularities first; then the most clearance):
+    1. end angle +61.44 deg: fast, far from a singularity (sigma_min 40.2 mm), joint room 12.9 deg, least clearance 2.6 mm beyond the margin, ends 91.8 s after the start
+    2. end angle +91.44 deg: fast, far from a singularity (sigma_min 29.1 mm), joint room 15.0 deg, least clearance 2.0 mm beyond the margin, ends 66.0 s after the start
+    3. end angle +121.44 deg: fast, far from a singularity (sigma_min 24.3 mm), joint room 12.2 deg, least clearance 1.6 mm beyond the margin, ends 68.3 s after the start
+  WARNING: no final pose stays clear of the turning puzzle: after the end the puzzle will hit the arm (harmless: hollow puzzle on foam, magnetic hoop)
+P2: approach q_home -> the waiting pose, clear of the swept volume
+  one direct joint move, ring gap 3.3 mm
+(Phase 2: plan: 16.9 s)
+
+=== Phase 3: execution ===
+P3.1: tracker = CameraPhaseTracker (Vojtech): measures the base while it works (running since the end of perception)
+  camera tracker ready (waited 0.00 s for it here)
+camera tracker: lost aruco, believing model
+camera tracker: found aruco again, updating model
+camera tracker: lost aruco, believing model
+camera tracker: found aruco again, updating model
+approach: 8.04 s (1 moves; the timing model 8.05 s)
+Waiting 1.8 s for the turntable phase
+camera tracker stopped for the traversal: the fitted model from its last angle (0.33 s old)
+Traversal done in 5.9 s, 7 steps
+Timing: ready for the wait 55.9 s after the start; since the prediction 0.05 s beyond the modelled approach (EXEC_OVERHEAD assumes 1 s); the start -28.1 s against the prediction
+Time: the traversal ended 63.6 s after the start (within the 120 s limit)
+(Phase 3: execution: 15.8 s)
+
+=== Result: all phases ran ===

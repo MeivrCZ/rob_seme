@@ -1,0 +1,158 @@
+{
+  "args": {
+    "seed": "0",
+    "direction": "1",
+    "axis": "None",
+    "offset": "(0.02, 0.0)",
+    "yaw": "0.0",
+    "speed": "0.5",
+    "tracker": "camera",
+    "frames": "29",
+    "interval": "1.0",
+    "stop_after": "3",
+    "stop_before_traversal": "False",
+    "calibration": "final/data/calibration/homography_20261201_162325.json",
+    "port": "8080",
+    "hold": "False",
+    "real": "True"
+  },
+  "phases": {
+    "Phase 1: turntable model": {
+      "detections": "27/29",
+      "model": {
+        "axis_xy": [
+          0.3795124112628424,
+          0.12037526851525743
+        ],
+        "base_offset": [
+          0.004808618670235897,
+          -0.01402100586262648
+        ],
+        "base_yaw": -1.2906919795162326,
+        "direction": 1,
+        "omega": 0.22328243718918572,
+        "period_s": 28.140078486584617
+      },
+      "fit_for_margins": {
+        "xy_rmse_m": 0.00035493209511147395,
+        "yaw_rmse_rad": 0.0112631764323917,
+        "times": [
+          5533.851774036,
+          5534.853775868,
+          5535.854346961,
+          5536.853444473,
+          5537.8534322880005,
+          5538.854170255,
+          5539.853695295001,
+          5540.853975572,
+          5541.852798595,
+          5542.854257063001,
+          5543.853427105,
+          5544.854141333,
+          5545.85360663,
+          5546.8542047910005,
+          5547.853408412,
+          5548.853079757,
+          5551.853530139,
+          5552.853979991,
+          5553.854669998001,
+          5554.854161198,
+          5555.852664886001,
+          5556.855080312001,
+          5557.853691951001,
+          5558.853024711,
+          5559.855078312,
+          5560.853766037,
+          5561.853641562
+        ]
+      },
+      "ok": true,
+      "seconds": 29.17
+    },
+    "Phase 2: plan": {
+      "margins": {
+        "hoop_puzzle_mm": 5.040522927332235,
+        "joint_limit_deg": 6.737188686285,
+        "sd_angle_deg": 1.18429717157125
+      },
+      "reachability": "checkpoints reachable in 83, 91, 100, 100, 100, 100, 100 % of the turntable's angles; start angles from which all are reachable in time: 79 %",
+      "plan": {
+        "seconds": 16.7,
+        "theta_start": -0.23182729133473168,
+        "waypoints": 8,
+        "traversal_s": 5.904022527768684,
+        "entry_mm": 30.0,
+        "soft_clearance_mm": 2.6000001358858356,
+        "end_pose_waits": false,
+        "q_wait_deg": [
+          -9.54,
+          -61.78,
+          -65.72,
+          75.19,
+          -92.78,
+          136.38
+        ],
+        "wait_gap_mm": 22.4,
+        "wait_gap_pair": [
+          "hoop_ring_6",
+          "puzzle_top_bar (swept)"
+        ],
+        "predicted_end_s": 91.8,
+        "predicted_at_s": 47.8,
+        "approach_model_s": 8.088,
+        "predicted_start_s": 85.846,
+        "queue": [
+          {
+            "end_angle_deg": 61.44230110834596,
+            "slow": false,
+            "near_singularity": false,
+            "near_joint_limit": false,
+            "sigma_min_mm": 40.24036751567259,
+            "joint_room_deg": 12.879175016870573,
+            "clearance_mm": 2.6000001358858356,
+            "predicted_end_s": 91.8
+          },
+          {
+            "end_angle_deg": 91.44230110834596,
+            "slow": false,
+            "near_singularity": false,
+            "near_joint_limit": false,
+            "sigma_min_mm": 29.088228890457,
+            "joint_room_deg": 14.952457551404159,
+            "clearance_mm": 1.9929659519033316,
+            "predicted_end_s": 66.0
+          },
+          {
+            "end_angle_deg": 121.44230110834597,
+            "slow": false,
+            "near_singularity": false,
+            "near_joint_limit": false,
+            "sigma_min_mm": 24.261032682552187,
+            "joint_room_deg": 12.249831918051875,
+            "clearance_mm": 1.5887234865794948,
+            "predicted_end_s": 68.3
+          }
+        ]
+      },
+      "approach": "one direct joint move, ring gap 3.3 mm",
+      "ok": true,
+      "seconds": 16.88
+    },
+    "Phase 3: execution": {
+      "camera_ready_wait_s": 0.0,
+      "ready_after_start_s": 55.93,
+      "overhead_s": 0.05,
+      "exec_overhead_assumed_s": 1.0,
+      "approach_s": 8.04,
+      "approach_model_s": 8.088,
+      "start_vs_prediction_s": -28.09,
+      "success": true,
+      "reason": "",
+      "steps_sent": 7,
+      "end_after_start_s": 63.6,
+      "ok": true,
+      "seconds": 15.81
+    }
+  },
+  "result": "all phases ran"
+}
