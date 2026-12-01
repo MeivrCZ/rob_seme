@@ -1,0 +1,151 @@
+{
+  "args": {
+    "seed": "0",
+    "direction": "1",
+    "axis": "None",
+    "offset": "(0.02, 0.0)",
+    "yaw": "0.0",
+    "speed": "0.5",
+    "tracker": "camera",
+    "frames": "29",
+    "interval": "1.0",
+    "stop_after": "3",
+    "stop_before_traversal": "False",
+    "calibration": "final/data/calibration/homography_20261201_162325.json",
+    "port": "8080",
+    "hold": "False",
+    "real": "True"
+  },
+  "phases": {
+    "Phase 1: turntable model": {
+      "detections": "23/29",
+      "model": {
+        "axis_xy": [
+          0.5542920494505182,
+          -0.186565815915821
+        ],
+        "base_offset": [
+          -0.05341389601193292,
+          0.00012301420685465175
+        ],
+        "base_yaw": -0.06764999552316263,
+        "direction": -1,
+        "omega": 0.2233381982602924,
+        "period_s": 28.133052725072883
+      },
+      "fit_for_margins": {
+        "xy_rmse_m": 0.0008957462944318323,
+        "yaw_rmse_rad": 0.01682241119332292,
+        "times": [
+          1786.2275572970002,
+          1787.2288516190001,
+          1788.2300060930002,
+          1789.229852457,
+          1790.229799874,
+          1791.229252648,
+          1792.229513688,
+          1793.229514219,
+          1794.230027671,
+          1795.2291516110001,
+          1796.2295158840002,
+          1797.229720427,
+          1798.2299000560001,
+          1799.229880689,
+          1800.2297000800002,
+          1801.2299555250002,
+          1802.22966343,
+          1803.229813353,
+          1804.229797205,
+          1805.229970031,
+          1812.2313177750002,
+          1813.2301672560002,
+          1814.229750318
+        ]
+      },
+      "ok": true,
+      "seconds": 29.2
+    },
+    "Phase 2: plan": {
+      "margins": {
+        "hoop_puzzle_mm": 7.166855730378451,
+        "joint_limit_deg": 7.535512562832501,
+        "sd_angle_deg": 1.3838781407081253
+      },
+      "reachability": "checkpoints reachable in 77, 82, 100, 100, 100, 100, 100 % of the turntable's angles; start angles from which all are reachable in time: 73 %",
+      "plan": {
+        "seconds": 26.5,
+        "theta_start": 1.8517576728827134,
+        "waypoints": 8,
+        "traversal_s": 7.134070730146226,
+        "entry_mm": 50.0,
+        "soft_clearance_mm": 2.600000137028387,
+        "end_pose_waits": false,
+        "predicted_end_s": 85.7,
+        "predicted_at_s": 57.558,
+        "approach_model_s": 7.565,
+        "predicted_start_s": 78.607,
+        "queue": [
+          {
+            "end_angle_deg": 15.614101232152544,
+            "slow": false,
+            "near_singularity": false,
+            "near_joint_limit": false,
+            "sigma_min_mm": 44.23728237959099,
+            "joint_room_deg": 13.648483568716316,
+            "clearance_mm": 2.600000137028387,
+            "predicted_end_s": 85.7
+          },
+          {
+            "end_angle_deg": -44.385898767847486,
+            "slow": false,
+            "near_singularity": false,
+            "near_joint_limit": false,
+            "sigma_min_mm": 21.073158150104096,
+            "joint_room_deg": 11.18703982342954,
+            "clearance_mm": 2.6000001369928665,
+            "predicted_end_s": 90.4
+          },
+          {
+            "end_angle_deg": 45.61410123215251,
+            "slow": false,
+            "near_singularity": false,
+            "near_joint_limit": false,
+            "sigma_min_mm": 27.751405890292506,
+            "joint_room_deg": 18.202651795782717,
+            "clearance_mm": 2.542880177842377,
+            "predicted_end_s": 83.4
+          },
+          {
+            "end_angle_deg": -14.385898767847472,
+            "slow": false,
+            "near_singularity": false,
+            "near_joint_limit": false,
+            "sigma_min_mm": 18.899688059307625,
+            "joint_room_deg": 20.73442059626835,
+            "clearance_mm": 0.6326966155422226,
+            "predicted_end_s": 88.1
+          }
+        ]
+      },
+      "approach": "through a pre-pre-entry pose 5 cm outward and up: ring gap 5.4 mm, then 3.2 mm soft clearance into the waiting pose",
+      "ok": true,
+      "seconds": 26.61
+    },
+    "Phase 3: execution": {
+      "camera_ready_wait_s": 0.0,
+      "ready_after_start_s": 65.03,
+      "overhead_s": -0.1,
+      "exec_overhead_assumed_s": 1.0,
+      "approach_s": 7.37,
+      "approach_model_s": 7.565,
+      "start_vs_prediction_s": -0.21,
+      "success": true,
+      "reason": "",
+      "steps_sent": 7,
+      "end_after_start_s": 85.5,
+      "ok": true,
+      "seconds": 27.9
+    }
+  },
+  "result": "all phases ran"
+}

@@ -1,0 +1,112 @@
+{
+  "args": {
+    "seed": "0",
+    "direction": "1",
+    "axis": "None",
+    "offset": "(0.02, 0.0)",
+    "yaw": "0.0",
+    "speed": "0.5",
+    "tracker": "camera",
+    "frames": "29",
+    "interval": "1.0",
+    "stop_after": "2",
+    "stop_before_traversal": "False",
+    "calibration": "/home/dvorapro/Desktop/semestralka/rob_seme/final/data/calibration/homography_20261201_162325.json",
+    "port": "8080",
+    "hold": "False",
+    "real": "True"
+  },
+  "phases": {
+    "Phase 1: turntable model": {
+      "detections": "29/29",
+      "model": {
+        "axis_xy": [
+          0.5104566739119533,
+          -0.09238615313064792
+        ],
+        "base_offset": [
+          0.017634525464614238,
+          -0.02066362478582543
+        ],
+        "base_yaw": -0.478268657357459,
+        "direction": -1,
+        "omega": 0.22385891341738137,
+        "period_s": 28.067612815866248
+      },
+      "fit_for_margins": {
+        "xy_rmse_m": 0.0004145890500479928,
+        "yaw_rmse_rad": 0.012340198116301548,
+        "times": [
+          1032.985643484,
+          1033.986994175,
+          1034.9870997990001,
+          1035.9873834670002,
+          1036.987390764,
+          1037.986892075,
+          1038.9857184460002,
+          1039.9867972630002,
+          1040.987021591,
+          1041.9869085930002,
+          1042.9869636820001,
+          1043.9872495670002,
+          1044.9850873,
+          1045.9868382880002,
+          1046.9868100180001,
+          1047.9871618450002,
+          1048.986035929,
+          1049.987220439,
+          1050.987547897,
+          1051.9876308500002,
+          1052.988810605,
+          1053.9875547590002,
+          1054.986990905,
+          1055.988382101,
+          1056.9866197650001,
+          1057.986886089,
+          1058.987631655,
+          1059.986401204,
+          1060.987016517
+        ]
+      },
+      "ok": true,
+      "seconds": 29.2
+    },
+    "Phase 2: plan": {
+      "margins": {
+        "hoop_puzzle_mm": 5.577815205182788,
+        "joint_limit_deg": 6.8760855568059265,
+        "sd_angle_deg": 1.2190213892014816
+      },
+      "reachability": "checkpoints reachable in 74, 80, 100, 100, 100, 100, 100 % of the turntable's angles; start angles from which all are reachable in time: 70 %",
+      "plan": {
+        "seconds": 12.5,
+        "theta_start": 1.3752709897367823,
+        "waypoints": 8,
+        "traversal_s": 7.120676623267681,
+        "entry_mm": 50.0,
+        "soft_clearance_mm": 2.231173292320489,
+        "end_pose_waits": false,
+        "predicted_end_s": 87.8,
+        "predicted_at_s": 43.577,
+        "approach_model_s": 7.02,
+        "predicted_start_s": 80.65,
+        "queue": [
+          {
+            "end_angle_deg": -11.725743447279294,
+            "slow": false,
+            "near_singularity": false,
+            "near_joint_limit": false,
+            "sigma_min_mm": 48.754666626737425,
+            "joint_room_deg": 9.355694412864356,
+            "clearance_mm": 2.231173292320489,
+            "predicted_end_s": 87.8
+          }
+        ]
+      },
+      "approach": "through a pre-pre-entry pose 5 cm up: ring gap 21.6 mm, then 4.8 mm soft clearance into the waiting pose",
+      "ok": true,
+      "seconds": 12.58
+    }
+  },
+  "result": "all phases ran"
+}
