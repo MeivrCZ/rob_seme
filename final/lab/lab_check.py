@@ -26,6 +26,10 @@ period, the motion profile, the delays, blending and the camera timing):
                            its open end and 15 mm over it; at each stop the model's gaps
                            (open end -> ring, hole edge -> bar on 4 sides) to measure;
                            repeated at several turntable angles
+    base        MOVES      where the camera puts the base centre: the PUZZLE REMOVED, the
+                           ring flat 30 mm over the base centre the camera sees; measure
+                           the ring's edge to the base's four edges and its height (with
+                           one marker covered, then the other: the per-marker offsets)
 
 Usage, from the repo root (on the station PC; --sim: the same against the standalone
 simulator, to try the script first):
@@ -37,6 +41,7 @@ simulator, to try the script first):
     uv run final/lab/lab_check.py fov [--calibration FILE] [--sim]
     uv run final/lab/lab_check.py waitpose --run 20261201_172711 [--calibration FILE] [--sim]
     uv run final/lab/lab_check.py geometry [--calibration FILE] [--sim]
+    uv run final/lab/lab_check.py base [--calibration FILE] [--sim]
 
 Safety (real robot): the script NEVER homes (homing is not collision checked): home
 the robot by hand first and leave it in q_home; the script refuses to start
@@ -115,8 +120,12 @@ def connect(args, log: Log):
     from simulation.crs93_sim import CAMERA_DELAY
     if args.sim:
         from simulation.sim_process import SimProcess
-        sim = SimProcess(port=args.port)
+        # base: the simulator cannot take the puzzle off, so its hard collisions are off
+        no_puzzle = getattr(args, "check", None) == "base"
+        sim = SimProcess(port=args.port, **({"collisions": False} if no_puzzle else {}))
         robot = sim.robot
+        if no_puzzle:
+            log("simulator collisions OFF (the puzzle cannot be removed there)")
         robot.initialize(home=False)
         log(f"simulator: http://localhost:{args.port}")
         return robot, sim
@@ -919,17 +928,18 @@ GEOMETRY_PRE = 0.10  # m: the pose before the first stop, this much farther out 
 GEOMETRY_IMAGES = 5  # images of the standing base, averaged
 
 
-def static_base(robot, detector, calibration, log: Log):
-    """The standing base from GEOMETRY_IMAGES images: xy [m] (median), yaw [rad] (mean)."""
-    from perception.turntable_orbit import MARKER_HEIGHT_ABOVE_TABLE_M, measure_base
+def static_base(robot, detector, calibration, log: Log, with_ids: bool = False):
+    """The standing base from GEOMETRY_IMAGES images: xy [m] (median), yaw [rad] (mean);
+    with @with_ids also the marker ids seen (sorted, over all images)."""
+    from perception.turntable_orbit import MARKER_HEIGHT_ABOVE_TABLE_M, measure_base_pose
     marker_z = calibration.table_z_m + MARKER_HEIGHT_ABOVE_TABLE_M
-    found = []
+    found, ids = [], set()
     for _ in range(GEOMETRY_IMAGES):
         image = robot.grab_image()
-        m = None if image is None else measure_base(image, time.monotonic(), detector,
-                                                     calibration, marker_z)
-        if m is not None:
-            found.append(m)
+        pose = None if image is None else detector.detect(image)
+        if pose is not None:
+            found.append(measure_base_pose(pose, time.monotonic(), calibration, marker_z))
+            ids.update(int(i) for i in pose.corners_by_id)
     if len(found) < 3:
         raise SystemExit(f"the base was found in {len(found)} of {GEOMETRY_IMAGES} images: "
                          f"not enough (is it in view, the robot out of the way?)")
@@ -937,9 +947,9 @@ def static_base(robot, detector, calibration, log: Log):
     yaw = float(np.angle(np.mean([np.exp(1j * m.yaw) for m in found])))
     spread = 1000 * float(np.max(np.linalg.norm([m.xy - xy for m in found], axis=1)))
     log(f"base from {len(found)} images: ({1000 * xy[0]:.1f}, {1000 * xy[1]:.1f}) mm, yaw "
-        f"{np.rad2deg(yaw):+.2f} deg (markers {[m.n_markers for m in found]}; spread "
-        f"{spread:.1f} mm)")
-    return xy, yaw
+        f"{np.rad2deg(yaw):+.2f} deg (markers {[m.n_markers for m in found]}, ids "
+        f"{sorted(ids)}; spread {spread:.1f} mm)")
+    return (xy, yaw, sorted(ids)) if with_ids else (xy, yaw)
 
 
 def static_model(xy: np.ndarray, yaw: float):
@@ -955,8 +965,8 @@ def static_model(xy: np.ndarray, yaw: float):
 
 def ring_vs_bar(model, q: np.ndarray, kin, theta: float = 0.0) -> dict:
     """What to measure with the hoop at q and the puzzle where @model puts it [mm]: the
-    gap from the bar's open end to the ring (along the bar; negative: the ring is over
-    the bar, then the bar sticks out past the ring's outer face by -axial), and the gaps
+    gap from the bar's open end face to the ring's face toward the puzzle (along the bar;
+    negative once that face is over the bar, as measured at the lab), and the gaps
     between the hole's edge and the bar's faces (above, below, robot side, far side)."""
     from common.hoop_pose import ring_in_flange
     from planning.wire import BAR_HALF, OPEN_END_X, RING_INNER_RADIUS, RING_THICKNESS, TOP_Z
@@ -964,8 +974,8 @@ def ring_vs_bar(model, q: np.ndarray, kin, theta: float = 0.0) -> dict:
     R = np.linalg.inv(P) @ kin.fk(q) @ ring_in_flange()  # the ring in the puzzle frame
     c, n = R[:3, 3], R[:3, 2]
     faces = c[0] + np.array([0.0, -RING_THICKNESS]) * n[0]  # x of the two faces
-    near, outer = float(faces.min()), float(faces.max())
-    axial = near - OPEN_END_X if near > OPEN_END_X else -(OPEN_END_X - outer)
+    near = float(faces.min())  # the face toward the puzzle (the stem)
+    axial = near - OPEN_END_X
     y_world = P[:3, 1]  # puzzle +y in the robot frame: which side faces the robot?
     plus_far = float(np.dot(y_world[:2], (P @ np.append(c, 1.0))[:2])) > 0
     gap_plus = RING_INNER_RADIUS - BAR_HALF - c[1]
@@ -979,8 +989,8 @@ def ring_vs_bar(model, q: np.ndarray, kin, theta: float = 0.0) -> dict:
 
 
 GEOMETRY_WHAT = {
-    "axial": "open end -> ring along the bar (outside: to the ring's near face; "
-             "over the bar: NEGATIVE, the bar sticking out past the ring)",
+    "axial": "bar's open end face -> the ring's face toward the puzzle, along the bar "
+             "(NEGATIVE once that face is over the bar)",
     "above": "hole edge -> bar, above the bar",
     "below": "hole edge -> bar, below the bar",
     "robot side": "hole edge -> bar, on the side facing the robot",
@@ -1184,9 +1194,207 @@ def log_geometry_summary(rounds: list, log: Log) -> None:
         "while spinning); a consistent or angle-dependent offset: the geometry model is off")
 
 
+# --- base: where the camera puts the base centre (puzzle removed) ---
+# The ring held flat (axis vertical) over the base centre the camera reports, its lower
+# face BASE_HOVER above the base plate's top; the operator measures from the ring's
+# outer edge (straight down) to the base plate's four outer edges and the height. The
+# base is a 125 mm square (models/meshes/base.stl), its centre the base frame's origin.
+BASE_HALF = 0.0625  # m, half the base plate's side
+BASE_PLATE_TOP = 0.005  # m, the white plate's top in the base frame (the markers' relief +0.6 mm)
+BASE_HOVER = 0.030  # m, the ring's lower face above the plate's top
+BASE_PRE = 0.10  # m, the pose before: this much higher
+BASE_WHAT = {
+    "near": "ring's outer edge -> base edge, on the side TOWARD the robot",
+    "far": "ring's outer edge -> base edge, on the side AWAY from the robot",
+    "left": "ring's outer edge -> base edge, on the LEFT (standing behind the robot, "
+            "looking at the base)",
+    "right": "ring's outer edge -> base edge, on the RIGHT (same view)",
+    "height": "base plate's white top -> the ring's lower face (correct for the drop "
+              "when the brakes engage)"}
+
+
+def without_puzzle(scene):
+    """@scene without the puzzle (removed from the base for the base check)."""
+    tags = np.array(scene.obs.tag)
+    ia, ib = scene._env_roots
+    keep = tags[ib] != "puzzle"
+    scene._env_roots = (ia[keep], ib[keep])
+    return scene
+
+
+def ring_vs_base(model, q: np.ndarray, kin, theta: float = 0.0) -> dict:
+    """What to measure with the ring at q over the base where @model puts it [mm]: the
+    gaps from the ring's outer edge to the plate's edges toward/away from the robot and
+    left/right of it (each the plate edge whose normal is closest to that direction),
+    and the ring's lower face above the plate's top."""
+    from common.hoop_pose import ring_in_flange
+    from planning.wire import RING_OUTER_RADIUS, RING_THICKNESS
+    B = model.base_T(theta)
+    R = np.linalg.inv(B) @ kin.fk(q) @ ring_in_flange()  # the ring in the base frame
+    c, n = R[:3, 3], R[:3, 2]
+    lower = min(c[2], c[2] - RING_THICKNESS * n[2]) - BASE_PLATE_TOP
+    out_dir = B[:2, 3] / np.linalg.norm(B[:2, 3])  # from the robot to the base, world
+    left_dir = np.array([-out_dir[1], out_dir[0]])
+    out = {}
+    for name, want in (("far", out_dir), ("near", -out_dir), ("left", left_dir),
+                       ("right", -left_dir)):
+        axes = [(B[:2, 0], 0, 1.0), (-B[:2, 0], 0, -1.0), (B[:2, 1], 1, 1.0),
+                (-B[:2, 1], 1, -1.0)]
+        _, k, sign = max(axes, key=lambda a: float(np.dot(a[0], want)))
+        out[name] = 1000 * (BASE_HALF - sign * c[k] - RING_OUTER_RADIUS)
+    out["height"] = 1000 * lower
+    out["ring tilt deg"] = float(np.rad2deg(np.arccos(min(1.0, abs(n[2])))))
+    return out
+
+
+def base_offset(meas: dict, pred: dict) -> dict:
+    """Where the real base centre is relative to the camera's [mm]: toward the robot's
+    far side and left (from the gaps measured on both sides), and higher."""
+    out = {}
+    for name, a, b in (("far", "near", "far"), ("left", "right", "left")):
+        if a in meas and b in meas:  # the ring further toward b than the model: the base is the other way
+            out[name] = ((meas[b] - meas[a]) - (pred[b] - pred[a])) / 2
+    if "height" in meas:
+        out["lower"] = meas["height"] - pred["height"]
+    return out
+
+
+def ask_values(args, what: dict) -> dict:
+    """The operator's measured values [mm] for the keys of @what (blank: not measured)."""
+    out = {}
+    if args.sim:
+        return out
+    for key, text in what.items():
+        while True:
+            answer = input(f"    measured {key} [mm] ({text}; blank = skip): ").strip()
+            if not answer:
+                break
+            try:
+                out[key] = float(answer.replace(",", "."))
+                break
+            except ValueError:
+                print("    a number in mm, please")
+    return out
+
+
+def base_route(robot, scene, model, log: Log) -> list | None:
+    """q_home, the flat ring BASE_PRE above the target, the ring over the base centre:
+    checked in the soft model (without the puzzle); None if there is none."""
+    from execution.timing import RobotTiming
+    from common.hoop_pose import ring_in_flange
+    from planning.wire import RING_THICKNESS
+    B = model.base_T(0.0)
+    centre = B[:3, 3] + B[:3, 2] * (BASE_PLATE_TOP + BASE_HOVER + RING_THICKNESS / 2)
+    flange_of_ring = np.linalg.inv(ring_in_flange())
+    pre = flat_ring_pose(robot, scene, centre + np.array([0, 0, BASE_PRE]), flange_of_ring,
+                         robot.q_home)
+    if pre is None:
+        log("no free flat-ring pose above the base: move the base closer to the robot")
+        return None
+    target = flat_ring_pose(robot, scene, centre, flange_of_ring, pre)
+    if target is None:
+        log("no free flat-ring pose over the base centre")
+        return None
+    route = [robot.q_home, pre, target]
+    checks, _ = check_moves_static(scene, RobotTiming(robot, GEOMETRY_SPEED), route)
+    if any(c.hits for c in checks):
+        log("the route to the base collides in the soft model")
+        return None
+    log(f"route: q_home, {100 * BASE_PRE:.0f} cm above, the ring flat over the base centre; "
+        f"least soft clearance {1000 * min(c.clearance for c in checks):.1f} mm")
+    return route
+
+
+def base_round(robot, sim, calibration, args, log: Log, k: int) -> dict:
+    """One placement: the base measured, the ring over its centre, model vs measured."""
+    from perception.aruco_block_detector import ArucoBlockDetector
+    from planning.soft_collision import SoftScene
+    log(f"\n=== round {k} ===")
+    xy, yaw, ids = static_base(robot, ArucoBlockDetector(), calibration, log, with_ids=True)
+    model = static_model(xy, yaw)
+    row = {"base_xy_mm": (1000 * xy).tolist(), "base_yaw_deg": float(np.rad2deg(yaw)),
+           "marker_ids": ids}
+    route = base_route(robot, without_puzzle(SoftScene(model)), model, log)
+    if route is None:
+        return row
+    confirm(args, f"The PUZZLE REMOVED, the turntable STOPPED. The robot moves at speed "
+                  f"{GEOMETRY_SPEED}: the ring flat {100 * BASE_PRE:.0f} cm above the base, then "
+                  f"down to {1000 * BASE_HOVER:.0f} mm above it, over its centre as the camera "
+                  f"sees it.")
+    robot.set_speed_relative(GEOMETRY_SPEED)
+    move_along(robot, route[1:], log)
+    q = robot.get_q()
+    pred = ring_vs_base(model, q, robot)
+    log(f"\n  the model says (mm), ring centred over the base:")
+    truth = None
+    if sim is not None:
+        truth = ring_vs_base(sim_truth_model(sim), q, robot, sim.truth_angle(time.monotonic()))
+    for key, what in BASE_WHAT.items():
+        log(f"    {key:7s} {pred[key]:7.1f}   ({what})"
+            + (f"   truth {truth[key]:7.1f}" if truth is not None else ""))
+    log(f"    (the ring is tilted {pred['ring tilt deg']:.1f} deg from flat)")
+    measured = ask_values(args, BASE_WHAT) if truth is None else {
+        key: truth[key] for key in BASE_WHAT}
+    for key, value in measured.items():
+        log(f"    measured {key}: {value:.1f} mm, model {pred[key]:.1f} mm, "
+            f"difference {value - pred[key]:+.1f} mm")
+    off = base_offset(measured, pred)
+    if off:
+        log("  the real base centre vs the camera's: "
+            + ", ".join(f"{v:+.1f} mm {name}" for name, v in off.items())
+            + "  (far: away from the robot; left: standing behind the robot; lower: the "
+              "ring is that much higher than the model, i.e. the base lower)")
+    confirm(args, "Back to q_home the same way.")
+    move_along(robot, route[-2::-1], log)
+    row.update(q_deg=np.rad2deg(q).tolist(), model_mm=pred, measured_mm=measured,
+               offset_mm=off, **({"truth_mm": truth} if truth is not None else {}))
+    return row
+
+
+def cmd_base(args, log: Log) -> dict:
+    """Where the camera puts the base centre, against a ruler (see above)."""
+    from perception.homography import Homography
+    rounds = []
+    with connected(args, log) as (robot, sim):
+        if sim is not None:
+            from common.cell import WORK_AREA_XY
+            from common.placement import TaskScene
+            placement = TaskScene().random_placement(np.random.default_rng(args.seed),
+                                                     WORK_AREA_XY)
+            sim.set_placement(placement)
+            sim.placement = placement
+            calibration = simulated_calibration()
+        else:
+            cal = args.calibration or newest_calibration()
+            log(f"calibration: {cal}")
+            calibration = Homography.load(cal)
+        for k in range(1, 10 ** 6):
+            if sim is not None:
+                if k > args.rounds:
+                    break
+                sim.set_turntable(np.deg2rad((0.0, 290.0, 97.0, 330.0)[(k - 1) % 4]), 0.0)
+            else:
+                answer = input(
+                    f"\n>>> Round {k}: the PUZZLE REMOVED from the base, the turntable "
+                    f"STOPPED. Suggested: round 1 marker 1 covered (only 2 visible), round 2 "
+                    f"marker 2 covered (only 1 visible), round 3 both visible, then other "
+                    f"turntable angles. Enter to measure, q to finish: ").strip().lower()
+                if answer == "q":
+                    break
+            rounds.append(base_round(robot, sim, calibration, args, log, k))
+    log("\n=== summary: the real base centre vs the camera's [mm] ===")
+    for r in rounds:
+        if r.get("offset_mm"):
+            log(f"  markers {r['marker_ids']}, yaw {r['base_yaw_deg']:+.0f} deg: "
+                + ", ".join(f"{v:+.1f} {name}" for name, v in r["offset_mm"].items()))
+    log("  the same offset whatever is visible: the calibration (homography / marker "
+        "height); different per marker: the marker offsets (DEFAULT_OFFSETS_UV)")
+    return {"rounds": rounds}
+
+
 CHECKS = {"dims": cmd_dims, "calibrate": cmd_calibrate, "timing": cmd_timing,
           "turntable": cmd_turntable, "fov": cmd_fov, "waitpose": cmd_waitpose,
-          "geometry": cmd_geometry}
+          "geometry": cmd_geometry, "base": cmd_base}
 
 
 def main() -> None:
@@ -1194,8 +1402,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("check", choices=tuple(CHECKS))
-    ap.add_argument("--rounds", type=int, default=2, help="geometry --sim: turntable angles")
-    ap.add_argument("--seed", type=int, default=0, help="geometry --sim: the placement")
+    ap.add_argument("--rounds", type=int, default=2, help="geometry / base --sim: rounds")
+    ap.add_argument("--seed", type=int, default=0, help="geometry / base --sim: the placement")
     ap.add_argument("--run", help="waitpose: the run_solver folder (or its name under "
                     "results/runs) whose waiting pose to check")
     ap.add_argument("--sim", action="store_true", help="against the standalone simulator")
