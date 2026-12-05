@@ -6,8 +6,9 @@ period, the motion profile, the delays, blending and the camera timing):
 
     dims        no robot   the model's dimensions, to check with a caliper (+-1 mm
                            is what the margins assume)
-    calibrate   MOVES      the camera calibration (homography) from the hoop over a
-                           grid in the EMPTY work area -> the JSON for run_solver --real
+    calibrate   MOVES      the camera calibration from the hoop over a grid in the EMPTY
+                           work area, placed over the whole image by the previous
+                           calibration -> the JSON for run_solver --real
     timing      MOVES      a chain of small moves near q_home at speed 0.5, sent the
                            way the executor sends them (0.15 s before the previous move
                            ends): predicted vs real arrivals; again with a camera thread
@@ -30,6 +31,10 @@ period, the motion profile, the delays, blending and the camera timing):
                            ring flat 30 mm over the base centre the camera sees; measure
                            the ring's edge to the base's four edges and its height (with
                            one marker covered, then the other: the per-marker offsets)
+    hoop        MOVES      the ring's centre on the flange: the ring flat at a spot (work
+                           area EMPTY), the hoop pointing four ways; the camera's ring
+                           centre against the model's -> the hoop's offset in its plane
+                           and the calibration's error there (--rounds: spots, 1-3)
 
 Usage, from the repo root (on the station PC; --sim: the same against the standalone
 simulator, to try the script first):
@@ -42,6 +47,7 @@ simulator, to try the script first):
     uv run final/lab/lab_check.py waitpose --run 20261201_172711 [--calibration FILE] [--sim]
     uv run final/lab/lab_check.py geometry [--calibration FILE] [--sim]
     uv run final/lab/lab_check.py base [--calibration FILE] [--sim]
+    uv run final/lab/lab_check.py hoop [--calibration FILE] [--rounds 3] [--sim]
 
 Safety (real robot): the script NEVER homes (homing is not collision checked): home
 the robot by hand first and leave it in q_home; the script refuses to start
@@ -76,12 +82,18 @@ HOME_TOLERANCE = D(2.0)
 CAL_SPEED = 0.2  # the calibration's moves (low)
 TIMING_SPEED = 0.5  # the solver's speed
 GUARD = 0.15  # s, the executor sends a move this long before the previous one ends
-# The calibration grid: the hoop's centre over the work area's middle (the corners may
-# be out of reach with the ring held flat), at Vojtech's Mainframe heights.
-CAL_X = (0.39, 0.58)
+# The calibration grid. With a previous calibration (--calibration, else the newest real
+# one) the points are placed by where they land in the IMAGE: CAL_NU x CAL_NV per height,
+# the whole ring in view (its radius in pixels + CAL_EDGE_PX from every edge), so the
+# calibration covers the whole picture (2026-12-05: the robot grid's x = 0.39 m row was
+# at the image's top edge and never detected, the calibration covered x 0.485-0.58 only).
+# Without one (the first calibration): the robot grid CAL_X x CAL_Y, CAL_N x CAL_N.
+CAL_X = (0.42, 0.60)
 CAL_Y = (-0.15, 0.15)
 CAL_HEIGHTS = (0.075, 0.13, 0.19)  # m above the table
 CAL_N = 3
+CAL_NU, CAL_NV = 4, 4
+CAL_EDGE_PX = 40
 # The timing chain (offsets from q_home [deg], joints 1, 4 and 6 only: the arm stays up
 # as in lab/log_motion.py): direction changes between the moves, so the robot stops
 # at each, as on a planned traversal.
@@ -382,14 +394,38 @@ def save_calibration(hom, recorded: int, args, log: Log) -> dict:
         f"(RANSAC) {fit.get('rejected_ids')}; on {fit.get('validation_count')} held-out "
         f"points: {val.get('pixel_rmse', float('nan')):.2f} px RMS, "
         f"{val.get('xy_rmse_mm', float('nan')):.2f} mm RMS in the table plane\n"
+        f"model: {fit.get('model')}; camera model: {fit.get('camera_model')}\n"
         f"saved: {path}\nuse it: uv run final/run_solver.py --real --calibration {path}")
     return {"recorded": recorded, "fit": fit, "validation": val, "path": str(path)}
 
 
+def image_grid_points(prev, image_size: tuple[int, int], log: Log) -> np.ndarray:
+    """Calibration points placed by where they land in the image of @prev (a calibration):
+    CAL_NU x CAL_NV per height in CAL_HEIGHTS, the ring whole in view, snake order."""
+    from common.cell import TABLE_Z
+    from planning.wire import RING_OUTER_RADIUS
+    w, h = image_size
+    points = []
+    for level, height in enumerate(CAL_HEIGHTS):
+        z = TABLE_Z + height
+        c = np.array(prev.pixel_to_robot(w / 2, h / 2, z))
+        scale = np.linalg.norm(np.subtract(prev.robot_to_pixel(c[0] + 0.001, c[1], z),
+                                           prev.robot_to_pixel(c[0], c[1], z)))  # px per mm
+        edge = 1000 * RING_OUTER_RADIUS * scale + CAL_EDGE_PX
+        us = np.linspace(edge, w - edge, CAL_NU)
+        vs = np.linspace(edge, h - edge, CAL_NV)
+        for row, v in enumerate(vs):
+            for u in (us if (row + level) % 2 == 0 else us[::-1]):
+                points.append([*prev.pixel_to_robot(u, v, z), z])
+        log(f"  height {1000 * height:.0f} mm: {CAL_NU} x {CAL_NV} points over the image "
+            f"(ring {1000 * RING_OUTER_RADIUS * scale:.0f} px in radius, margin {edge:.0f} px)")
+    return np.array(points)
+
+
 def cmd_calibrate(args, log: Log) -> dict:
-    """The homography from the hoop's centre over a grid: the ring held flat (its axis
-    vertical, the camera looks at it from above), the centre from the forward kinematics
-    of the measured joints, the pixel from the ring's detection."""
+    """The camera calibration from the hoop's centre over a grid: the ring held flat (its
+    axis vertical, the camera looks at it from above), the centre from the forward
+    kinematics of the measured joints, the pixel from the ring's detection."""
     from common.cell import TABLE_Z
     from perception.homography import Homography
     from common.hoop_pose import ring_in_flange
@@ -398,14 +434,24 @@ def cmd_calibrate(args, log: Log) -> dict:
         if sim is not None:  # the simulator always has the task: park it out of the way
             from common.placement import Placement
             sim.set_placement(Placement(np.array([-0.40, 0.0]), np.zeros(2), 0.0))
+            prev = simulated_calibration()
         else:
             confirm(args, "Remove the turntable, the base and the puzzle from the work area "
                           "(the hoop goes down to 75 mm above the table).")
+            prev_path = args.calibration or newest_calibration(required=False)
+            prev = None if prev_path is None else Homography.load(prev_path)
+            log(f"points placed with: {prev_path or 'nothing (the robot grid)'}")
+        image = robot.grab_image()
+        if image is None:
+            raise SystemExit("the camera returned no image")
+        image_size = (int(image.shape[1]), int(image.shape[0]))
         timing = RobotTiming(robot, CAL_SPEED)
         scene = free_scene()
         to_ring = ring_in_flange()
         hom = Homography(x_range_m=CAL_X, y_range_m=CAL_Y, z_levels_m=CAL_HEIGHTS,
-                         table_z_m=TABLE_Z, nx=CAL_N, ny=CAL_N)
+                         table_z_m=TABLE_Z, nx=CAL_N, ny=CAL_N, image_size=image_size)
+        if prev is not None:
+            hom.set_points(image_grid_points(prev, image_size, log))
         points = np.asarray(hom.points)
         qs = flat_ring_poses(robot, scene, points, np.linalg.inv(to_ring), log)
         route = [robot.q_home] + [q for q in qs if q is not None] + [robot.q_home]
@@ -424,6 +470,194 @@ def cmd_calibrate(args, log: Log) -> dict:
         if recorded < 8:
             raise SystemExit(f"only {recorded} points recorded: not enough for a calibration")
         return save_calibration(hom, recorded, args, log)
+
+
+# --- hoop: the ring's centre on the flange, seen by the camera from four headings ---
+# The ring held flat at one spot, the hoop pointing four ways about the vertical
+# (HOOP_HEADINGS from the first); at each the camera's ring centre against the model's
+# (fk @ ring_in_flange). camera - model = c + a * (unit from the tool axis out to the
+# ring) + b * (that turned +90 deg): c is the calibration's error at the spot (the same
+# for every heading), (a, b) the ring's offset from the model in the hoop's own plane
+# (a: further out along the handle, b: sideways). Repeated at HOOP_SPOTS (image fractions).
+HOOP_HEADINGS = (0.0, 90.0, 180.0, 270.0, 0.0)  # deg; the last repeats the first
+HOOP_HEIGHT = 0.13  # m above the table
+HOOP_SPOTS = ((0.5, 0.5), (0.3, 0.35), (0.7, 0.65))  # (u, v) as fractions of the image
+HOOP_IMAGES = 3
+
+
+def hoop_heading(T_flange: np.ndarray, to_ring: np.ndarray) -> np.ndarray:
+    """Horizontal unit vector from the tool axis out to the ring centre."""
+    ring = (T_flange @ to_ring)[:2, 3]
+    d = ring - T_flange[:2, 3]
+    return d / np.linalg.norm(d)
+
+
+def flat_ring_heading(robot, scene, p: np.ndarray, flange_of_ring: np.ndarray,
+                      heading: np.ndarray, q_prev: np.ndarray) -> np.ndarray | None:
+    """A free flat-ring pose with the ring's centre at @p and the hoop pointing as close
+    to @heading as the 5 deg roll steps allow (then the IK closest to @q_prev)."""
+    to_ring = np.linalg.inv(flange_of_ring)
+    best = None
+    for up in (1.0, -1.0):
+        for roll in np.arange(-np.pi, np.pi, D(5)):
+            c, s_ = np.cos(roll), np.sin(roll)
+            T = np.eye(4)
+            T[:3, :3] = np.diag([1.0, up, up]) @ np.array([[c, -s_, 0], [s_, c, 0], [0, 0, 1]])
+            T[:3, 3] = p
+            for q in robot.ik(T @ flange_of_ring):
+                if not robot.in_limits(q) or not scene.clearance(q, 0.0).free:
+                    continue
+                miss = float(np.arccos(np.clip(hoop_heading(robot.fk(q), to_ring) @ heading,
+                                               -1, 1)))
+                key = (round(np.rad2deg(miss) / 5), float(np.abs(q - q_prev).max()))
+                if best is None or key < best[0]:
+                    best = (key, q)
+    return None if best is None or best[0][0] > 1 else best[1]
+
+
+def ring_seen(robot, cal, to_ring, args, log, folder_name: str):
+    """The ring's centre from the camera (HOOP_IMAGES images, median) and from the model
+    at the current pose [m, robot xy]; None if it is not seen."""
+    import cv2
+    from simulation.camera import Camera
+    cam = Camera()
+    q = robot.get_q()
+    xyz = (robot.fk(q) @ to_ring)[:3, 3]
+    uvs = []
+    for k in range(HOOP_IMAGES):
+        image = robot.grab_image()
+        if image is None:
+            continue
+        if k == 0:
+            cv2.imwrite(str(log.folder / f"{folder_name}.png"), image)
+        uv, how = locate_ring(image, xyz, cam, args.ring_fallback)
+        if uv is not None:
+            uvs.append(uv)
+    if not uvs:
+        log("    ring NOT seen")
+        return None
+    uv = np.median(uvs, axis=0)
+    return q, xyz, uv, np.array(cal.pixel_to_robot(uv[0], uv[1], xyz[2]))
+
+
+def fit_hoop_offset(rows: list) -> dict | None:
+    """camera - model = c + a * out + b * side over the headings: c, a, b [mm]."""
+    if len(rows) < 3:
+        return None
+    A, y = [], []
+    for r in rows:
+        out = np.array(r["out"])
+        side = np.array([-out[1], out[0]])
+        for k in range(2):
+            A.append([k == 0, k == 1, out[k], side[k]])
+            y.append(r["diff_mm"][k])
+    A, y = np.array(A, float), np.array(y)
+    p, *_ = np.linalg.lstsq(A, y, rcond=None)
+    res = A @ p - y
+    return {"camera_mm": p[:2].tolist(), "out_mm": float(p[2]), "side_mm": float(p[3]),
+            "residual_rms_mm": float(np.sqrt(np.mean(res ** 2)))}
+
+
+def cmd_hoop(args, log: Log) -> dict:
+    """The ring's centre on the flange from the camera at four headings (see above)."""
+    from common.cell import TABLE_Z
+    from common.hoop_pose import ring_in_flange
+    from execution.timing import RobotTiming
+    from perception.homography import Homography
+    spots = []
+    with connected(args, log) as (robot, sim):
+        if sim is not None:
+            from common.placement import Placement
+            sim.set_placement(Placement(np.array([-0.40, 0.0]), np.zeros(2), 0.0))
+            cal = simulated_calibration()
+        else:
+            confirm(args, "Remove the turntable, the base and the puzzle from the work area.")
+            path = args.calibration or newest_calibration()
+            log(f"calibration: {path}")
+            cal = Homography.load(path)
+        image = robot.grab_image()
+        if image is None:
+            raise SystemExit("the camera returned no image")
+        h_px, w_px = image.shape[:2]
+        to_ring = ring_in_flange()
+        flange_of_ring = np.linalg.inv(to_ring)
+        scene = free_scene()
+        timing = RobotTiming(robot, CAL_SPEED)
+        z = TABLE_Z + HOOP_HEIGHT
+        for n, (fu, fv) in enumerate(HOOP_SPOTS[:max(1, args.rounds)], 1):
+            p = np.array([*cal.pixel_to_robot(fu * w_px, fv * h_px, z), z])
+            log(f"\n=== spot {n}: the ring centre at {np.round(1000 * p).astype(int).tolist()} mm "
+                f"(image {fu:.0%}, {fv:.0%}) ===")
+            first = flat_ring_pose(robot, scene, p, flange_of_ring, robot.q_home)
+            if first is None:
+                log("no free flat-ring pose here (skipped)")
+                continue
+            h0 = hoop_heading(robot.fk(first), to_ring)
+            qs, q_prev = [], first
+            for deg in HOOP_HEADINGS:
+                a = D(deg)
+                want = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]]) @ h0
+                q = flat_ring_heading(robot, scene, p, flange_of_ring, want, q_prev)
+                qs.append(q)
+                if q is not None:
+                    q_prev = q
+            if any(q is None for q in qs):
+                log("not every heading reachable here: "
+                    + ", ".join(f"{d:.0f}: {'ok' if q is not None else 'NO'}"
+                                for d, q in zip(HOOP_HEADINGS, qs)))
+            todo = [(d, q) for d, q in zip(HOOP_HEADINGS, qs) if q is not None]
+            route = [robot.q_home] + [q for _, q in todo] + [robot.q_home]
+            ok, least = path_free(scene, timing, route)
+            if not ok:
+                log("the route collides in the soft model (skipped)")
+                continue
+            confirm(args, f"The ring flat at {HOOP_HEIGHT * 1000:.0f} mm above the table, the hoop "
+                          f"pointing {len(todo)} ways in turn (speed {CAL_SPEED}; least soft "
+                          f"clearance {1000 * least:.0f} mm), then back to q_home.")
+            robot.set_speed_relative(CAL_SPEED)
+            rows = []
+            for k, (deg, q) in enumerate(todo):
+                robot.move_to_q(q)
+                robot.wait_for_motion_stop()
+                time.sleep(0.5)
+                seen = ring_seen(robot, cal, to_ring, args, log, f"spot{n}_heading{k}")
+                if seen is None:
+                    continue
+                q_meas, xyz, uv, xy_cam = seen
+                out = hoop_heading(robot.fk(q_meas), to_ring)
+                diff = 1000 * (xy_cam - xyz[:2])
+                rows.append({"heading_deg": deg, "out": out.tolist(), "q_deg": np.rad2deg(q_meas).tolist(),
+                             "model_xyz_mm": (1000 * xyz).tolist(), "pixel_uv": uv.tolist(),
+                             "camera_xy_mm": (1000 * xy_cam).tolist(), "diff_mm": diff.tolist()})
+                log(f"  heading {deg:5.0f} deg (hoop points "
+                    f"{np.rad2deg(np.arctan2(out[1], out[0])):+.0f} deg in the world): camera - "
+                    f"model ({diff[0]:+.1f}, {diff[1]:+.1f}) mm at ({uv[0]:.0f}, {uv[1]:.0f}) px")
+            robot.move_to_q(robot.q_home)
+            robot.wait_for_motion_stop()
+            fit = fit_hoop_offset(rows)
+            if fit is not None:
+                c = fit["camera_mm"]
+                log(f"  fit: the calibration here ({c[0]:+.1f}, {c[1]:+.1f}) mm; the ring "
+                    f"{fit['out_mm']:+.1f} mm further OUT along the hoop than the model, "
+                    f"{fit['side_mm']:+.1f} mm sideways (+: counterclockwise seen from above); "
+                    f"residual {fit['residual_rms_mm']:.1f} mm RMS")
+            if len(rows) >= 2 and rows[0]["heading_deg"] == rows[-1]["heading_deg"]:
+                rep = np.subtract(rows[-1]["diff_mm"], rows[0]["diff_mm"])
+                log(f"  repeat of the first heading: {np.linalg.norm(rep):.1f} mm apart")
+            spots.append({"target_mm": (1000 * p).tolist(), "rows": rows, "fit": fit})
+    fits = [s["fit"] for s in spots if s["fit"]]
+    if fits:
+        log("\n=== summary ===")
+        for s in spots:
+            if s["fit"]:
+                f = s["fit"]
+                log(f"  spot {np.round(s['target_mm']).astype(int).tolist()} mm: ring out "
+                    f"{f['out_mm']:+.1f}, side {f['side_mm']:+.1f}; calibration "
+                    f"({f['camera_mm'][0]:+.1f}, {f['camera_mm'][1]:+.1f}) mm; residual "
+                    f"{f['residual_rms_mm']:.1f}")
+        log("  the same ring offset at every spot: the hoop model (HOOP_MOUNT) is off by it; "
+            "near zero: the hoop is as modelled and what remains is the calibration")
+    return {"spots": spots}
 
 
 # --- timing ---
@@ -1168,11 +1402,14 @@ def cmd_geometry(args, log: Log) -> dict:
     return {"rounds": rounds}
 
 
-def newest_calibration() -> Path:
-    """The newest real calibration in data/calibration."""
+def newest_calibration(required: bool = True) -> Path | None:
+    """The newest real calibration in data/calibration (None if there is none and not
+    @required)."""
     files = sorted((p for p in CALIBRATION_DIR.glob("homography_*.json") if "_sim" not in p.name),
                    key=lambda p: p.stat().st_mtime)
     if not files:
+        if not required:
+            return None
         raise SystemExit("no calibration: run 'lab_check.py calibrate' or pass --calibration")
     return files[-1]
 
@@ -1394,7 +1631,7 @@ def cmd_base(args, log: Log) -> dict:
 
 CHECKS = {"dims": cmd_dims, "calibrate": cmd_calibrate, "timing": cmd_timing,
           "turntable": cmd_turntable, "fov": cmd_fov, "waitpose": cmd_waitpose,
-          "geometry": cmd_geometry, "base": cmd_base}
+          "geometry": cmd_geometry, "base": cmd_base, "hoop": cmd_hoop}
 
 
 def main() -> None:
@@ -1402,13 +1639,15 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("check", choices=tuple(CHECKS))
-    ap.add_argument("--rounds", type=int, default=2, help="geometry / base --sim: rounds")
+    ap.add_argument("--rounds", type=int, default=2, help="geometry / base --sim: rounds; "
+                    "hoop: spots (1-3)")
     ap.add_argument("--seed", type=int, default=0, help="geometry / base --sim: the placement")
     ap.add_argument("--run", help="waitpose: the run_solver folder (or its name under "
                     "results/runs) whose waiting pose to check")
     ap.add_argument("--sim", action="store_true", help="against the standalone simulator")
     ap.add_argument("--port", type=int, default=8080)
-    ap.add_argument("--calibration", type=Path, help="homography JSON (turntable, fov)")
+    ap.add_argument("--calibration", type=Path, help="camera calibration JSON (default: the "
+                    "newest real one; calibrate: the one whose image places the points)")
     ap.add_argument("--images", type=int, default=10, help="turntable: images for the fit; "
                     "fov / waitpose --sim: how many")
     ap.add_argument("--track", type=float, default=30.0, help="turntable: tracker seconds")

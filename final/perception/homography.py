@@ -17,7 +17,11 @@ Important:
     Measured 3D position must correspond to the physical center of the hoop,
     NOT merely the TCP, unless these coincide. The detected ellipse center is
     an approximation to the projection of the 3D circle center.
-    Lens distortion is not modeled; ideally undistort frames first.
+    Two camera models: the free 3x4 projective matrix (DLT, 11 parameters, no
+    lens distortion) and a physical pinhole camera (square pixels, no skew,
+    principal point at the image centre, radial distortion k1 when the points
+    cover enough of the image), refined from the DLT with cv2.calibrateCamera.
+    calculate(model="auto") keeps the one with the smaller held-out error.
     Robot base Z must be vertical if configure_level_forward() is used with its
     defaults. Robot TCP/local tool axes are robot-setup dependent: verify
     their directions before sending generated poses to IK / the robot.
@@ -64,8 +68,10 @@ class Homography:
         max_circle_diameter_px: float = 1500,
         min_circle_diameter_px: float = 25,
         hoop_center_in_tcp_m: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        image_size: Optional[tuple[int, int]] = None,
     ) -> None:
-        """Set the detector limits and hoop offset, and plan the default calibration grid."""
+        """Set the detector limits and hoop offset, and plan the default calibration grid
+        (image_size: (width, height) [px], needed for the physical camera model)."""
         # X/Y defaults are illustrative only; verify reachability and visibility
         # before commanding any robot motion!
         self.max_circle_diameter_px = float(max_circle_diameter_px)
@@ -87,6 +93,9 @@ class Homography:
         self.last_detection: Optional[CircleDetection] = None
         self.samples: dict[int, dict] = {}
         self.P: Optional[np.ndarray] = None
+        # the physical camera (calculate(model="camera"/"auto")): K, dist, rvec, tvec
+        self.camera: Optional[dict] = None
+        self.image_size = None if image_size is None else (int(image_size[0]), int(image_size[1]))
         self.train_ids: list[int] = []
         self.validation_ids: list[int] = []
         self.fit_info: dict = {}
@@ -143,11 +152,25 @@ class Homography:
 
         self.samples = {}
         self.P = None
+        self.camera = None
         self.train_ids = []
         self.validation_ids = []
         self.fit_info = {}
         self._update_target_poses()
         return self.points_m.copy()
+
+    def set_points(self, points_m: np.ndarray) -> None:
+        """Replaces the planned hoop-centre points (N,3) [m, robot frame], e.g. placed by
+        where they land in the image; resets the measurements."""
+        points_m = np.asarray(points_m, dtype=float)
+        if points_m.ndim != 2 or points_m.shape[1] != 3 or len(points_m) < 6:
+            raise ValueError("Expected at least six (x, y, z) points")
+        self.points_m = points_m.copy()
+        self.samples = {}
+        self.P = None
+        self.camera = None
+        self.train_ids, self.validation_ids, self.fit_info = [], [], {}
+        self.target_poses = None
 
     @staticmethod
     def _snake_grid(x_positions: np.ndarray, y_positions: np.ndarray) -> np.ndarray:
@@ -540,6 +563,7 @@ class Homography:
         self.samples[idx] = {"xyz_m": xyz.tolist(), "pixel_uv": uv.tolist()}
         # Data changed: existing calibration is now stale.
         self.P = None
+        self.camera = None
         self.train_ids.clear()
         self.validation_ids.clear()
         self.fit_info = {}
@@ -602,13 +626,19 @@ class Homography:
         ransac_threshold_px: float = 8.0,
         ransac_iterations: int = 400,
         random_seed: int = 42,
+        model: str = "auto",
     ) -> np.ndarray:
         """Estimate 3x4 projection matrix from recorded 3D/2D pairs.
 
         Default: 25% of measurements held out for INDEPENDENT validation,
         approximately the same proportion at each calibrated height.
         Robust RANSAC is applied to the remaining training points.
+        model: "dlt" (the free 3x4 matrix), "camera" (the physical camera refined from
+        it, see the module doc; needs image_size) or "auto" (the camera if it has the
+        smaller held-out error, else the DLT).
         """
+        if model not in ("dlt", "camera", "auto"):
+            raise ValueError("model must be 'dlt', 'camera' or 'auto'")
         if not (0.0 <= validation_fraction < 0.8):
             raise ValueError("validation_fraction must be in [0,0.8)")
         ids = sorted(self.samples)
@@ -631,6 +661,7 @@ class Homography:
             inlier_ids = train[:]
 
         self.P = P
+        self.camera = None
         self.train_ids = train
         self.validation_ids = sorted(validation)
         self.fit_info = {
@@ -640,7 +671,97 @@ class Homography:
             "validation_count": len(validation),
             "model": "3x4 pinhole projective matrix (normalized DLT)",
         }
-        return P.copy()
+        if model != "dlt":
+            self._refine_camera(model, inlier_ids, train, ransac_threshold_px)
+        return self.P.copy()
+
+    # --- the physical camera model ---
+
+    def _refine_camera(self, model: str, inlier_ids: list[int], train: list[int],
+                       threshold_px: float) -> None:
+        """Fits the physical camera from the DLT (see the module doc) on the inliers, takes
+        back the training points it explains (within @threshold_px), refits; keeps it
+        (model "camera") or keeps it only if its held-out error is not larger ("auto")."""
+        if self.image_size is None:
+            if model == "camera":
+                raise ValueError("The camera model needs image_size")
+            self.fit_info["camera_model"] = "not fitted (image_size unknown)"
+            return
+        dlt = self.validate(use_training=not self.validation_ids)["pixel_rmse"]
+        try:
+            camera = self._fit_camera(inlier_ids)
+            self.camera = camera
+            err = {i: self._sample_errors(self.samples[i])[0] for i in train}
+            ids = [i for i in train if err[i] < threshold_px]
+            if len(ids) >= 8 and set(ids) != set(inlier_ids):
+                self.camera = self._fit_camera(ids)
+            else:
+                ids = inlier_ids
+            cam = self.validate(use_training=not self.validation_ids)["pixel_rmse"]
+        except (cv2.error, np.linalg.LinAlgError, ValueError) as error:
+            self.camera = None
+            if model == "camera":
+                raise
+            self.fit_info["camera_model"] = f"failed ({error})"
+            return
+        info = {"fitted_on": sorted(ids), "k1": self.camera["dist"][0],
+                "focal_px": self.camera["K"][0][0], "radial_distortion": self.camera["radial"],
+                "heldout_px_rmse": cam, "dlt_heldout_px_rmse": dlt}
+        if model == "auto" and cam > dlt:
+            self.camera = None
+            info["chosen"] = False
+        else:
+            info["chosen"] = True
+            self.P = self._camera_P(self.camera)
+            self.fit_info["model"] = ("pinhole camera: square pixels, no skew, principal "
+                                      "point at the image centre"
+                                      + (", radial distortion k1" if self.camera["radial"] else ""))
+            self.fit_info["rejected_ids"] = [i for i in train if i not in ids]
+            self.fit_info["inlier_count"] = len(ids)
+        self.fit_info["camera_model"] = info
+
+    def _fit_camera(self, ids: list[int]) -> dict:
+        """cv2.calibrateCamera on the samples @ids, started from the current DLT matrix."""
+        xyz = np.asarray([self.samples[i]["xyz_m"] for i in ids], dtype=np.float64)
+        uv = np.asarray([self.samples[i]["pixel_uv"] for i in ids], dtype=np.float64)
+        w, h = self.image_size
+        K0, R0, t0 = self._decompose(self._calibrated_P())
+        f = 0.5 * (K0[0, 0] + K0[1, 1])
+        K0 = np.array([[f, 0, (w - 1) / 2], [0, f, (h - 1) / 2], [0, 0, 1.0]])
+        # radial distortion only when the points span enough of the image to fix it
+        spread = np.ptp(uv, axis=0) / np.array([w, h])
+        radial = bool(len(ids) >= 12 and spread.min() > 0.5)
+        flags = (cv2.CALIB_USE_INTRINSIC_GUESS | cv2.CALIB_USE_EXTRINSIC_GUESS
+                 | cv2.CALIB_FIX_ASPECT_RATIO | cv2.CALIB_FIX_PRINCIPAL_POINT
+                 | cv2.CALIB_ZERO_TANGENT_DIST | cv2.CALIB_FIX_K2 | cv2.CALIB_FIX_K3)
+        if not radial:
+            flags |= cv2.CALIB_FIX_K1
+        rvec0, _ = cv2.Rodrigues(R0)
+        _, K, dist, rvecs, tvecs = cv2.calibrateCamera(
+            [xyz.astype(np.float32).reshape(-1, 1, 3)], [uv.astype(np.float32).reshape(-1, 1, 2)],
+            (w, h), K0, np.zeros(5), [rvec0], [t0.reshape(3, 1)], flags=flags)
+        return {"K": K.tolist(), "dist": dist.ravel().tolist(),
+                "rvec": np.asarray(rvecs[0]).ravel().tolist(),
+                "tvec": np.asarray(tvecs[0]).ravel().tolist(), "radial": radial}
+
+    @staticmethod
+    def _decompose(P: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """K (K[2,2] = 1), R (proper rotation) and t of a 3x4 projection matrix."""
+        import scipy.linalg
+        K, R = scipy.linalg.rq(P[:, :3])
+        S = np.diag(np.sign(np.diag(K)))
+        K, R = K @ S, S @ R
+        t = np.linalg.solve(K, P[:, 3])
+        if np.linalg.det(R) < 0:
+            R, t = -R, -t
+        return K / K[2, 2], R, t
+
+    @staticmethod
+    def _camera_P(camera: dict) -> np.ndarray:
+        """K [R | t] of the camera (without its distortion), unit norm."""
+        R, _ = cv2.Rodrigues(np.asarray(camera["rvec"], dtype=float))
+        P = np.asarray(camera["K"]) @ np.column_stack((R, np.asarray(camera["tvec"], dtype=float)))
+        return P / np.linalg.norm(P)
 
     def _holdout_ids(self, ids: list[int], validation_fraction: float,
                      rng: np.random.Generator) -> list[int]:
@@ -694,6 +815,14 @@ class Homography:
 
     def robot_to_pixel(self, x: float, y: float, z: float) -> tuple[float, float]:
         """Project robot-frame 3D point to camera pixel coordinates."""
+        if self.camera is not None:
+            c = self.camera
+            uv, _ = cv2.projectPoints(np.array([[[x, y, z]]], dtype=float),
+                                      np.asarray(c["rvec"], dtype=float),
+                                      np.asarray(c["tvec"], dtype=float),
+                                      np.asarray(c["K"], dtype=float),
+                                      np.asarray(c["dist"], dtype=float))
+            return float(uv[0, 0, 0]), float(uv[0, 0, 1])
         uv_h = self._calibrated_P() @ np.array([x, y, z, 1.0], dtype=float)
         if abs(uv_h[2]) < 1e-12:
             raise ValueError("Point projects to infinity")
@@ -704,6 +833,22 @@ class Homography:
 
         Requires known Z! A single pixel alone cannot determine 3D position.
         """
+        if self.camera is not None:
+            c = self.camera
+            K, dist = np.asarray(c["K"], dtype=float), np.asarray(c["dist"], dtype=float)
+            # the distorted normalised point, undistorted by fixed-point iteration (the
+            # model has only k1: x_d = x (1 + k1 r^2))
+            d = np.linalg.solve(K, np.array([u, v, 1.0]))[:2]
+            n = d.copy()
+            for _ in range(100):
+                n = d / (1.0 + dist[0] * float(n @ n))
+            R, _ = cv2.Rodrigues(np.asarray(c["rvec"], dtype=float))
+            centre = -R.T @ np.asarray(c["tvec"], dtype=float)
+            ray = R.T @ np.array([n[0], n[1], 1.0])
+            if abs(ray[2]) < 1e-9:
+                raise ValueError("Camera ray is almost parallel to the requested Z-plane")
+            s_ = (z - centre[2]) / ray[2]
+            return float(centre[0] + s_ * ray[0]), float(centre[1] + s_ * ray[1])
         p = self._calibrated_P()
         M =np.array([
             [u * p[2, 0] - p[0, 0], u * p[2, 1] - p[0, 1]],
@@ -729,7 +874,7 @@ class Homography:
         falls back to training points and explicitly labels those errors as
         non-independent. use_training=True forces training-set evaluation.
         """
-        if self.P is None:
+        if self.P is None and self.camera is None:
             raise RuntimeError("Call calculate() before validate()")
         if self.validation_ids and not use_training:
             ids = self.validation_ids
@@ -773,12 +918,13 @@ class Homography:
     def save(self, path: Union[str, Path] = "homography_calibration.json") -> None:
         """Save settings, planned points, recorded samples and fitted matrix."""
         data = {
-            "version": 2,
+            "version": 3,
             "units": {"robot": "m", "camera": "px"},
             "config": self._config(),
             "points_m": self.points_m.tolist(),
             "samples": {str(i): s for i, s in sorted(self.samples.items())},
             "P": None if self.P is None else self.P.tolist(),
+            "camera": self.camera,
             "train_ids": self.train_ids,
             "validation_ids": self.validation_ids,
             "fit_info": self.fit_info,
@@ -799,6 +945,7 @@ class Homography:
             "min_circle_diameter_px": self.min_circle_diameter_px,
             "max_circle_diameter_px": self.max_circle_diameter_px,
             "hoop_center_in_tcp_m": self.hoop_center_in_tcp_m.tolist(),
+            "image_size": None if self.image_size is None else list(self.image_size),
             "fixed_rotation": (None if self.fixed_rotation is None
                                else self.fixed_rotation.tolist()),
             "orientation_source": self.orientation_source,
@@ -809,7 +956,7 @@ class Homography:
         """Restore class instance from JSON produced by save()."""
         with Path(path).open("r", encoding="utf-8") as f:
             data = json.load(f)
-        if data.get("version") not in (1, 2):
+        if data.get("version") not in (1, 2, 3):
             raise ValueError("Unsupported calibration file version")
         c = data["config"]
         obj = cls(
@@ -819,6 +966,7 @@ class Homography:
             max_circle_diameter_px=c["max_circle_diameter_px"],
             min_circle_diameter_px=c["min_circle_diameter_px"],
             hoop_center_in_tcp_m=c.get("hoop_center_in_tcp_m", (0, 0, 0)),
+            image_size=c.get("image_size"),
         )
         obj.points_m = np.asarray(data["points_m"], dtype=float)
         if c.get("fixed_rotation") is not None:
@@ -829,6 +977,7 @@ class Homography:
         obj._update_target_poses()
         obj.samples = {int(i): s for i, s in data["samples"].items()}
         obj.P = None if data["P"] is None else np.asarray(data["P"], dtype=float)
+        obj.camera = data.get("camera")
         obj.train_ids = list(data.get("train_ids", []))
         obj.validation_ids = list(data.get("validation_ids", []))
         obj.fit_info = dict(data.get("fit_info", {}))
