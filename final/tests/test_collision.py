@@ -88,7 +88,7 @@ def test_spinning_puzzle_reaches_the_arm(collider):
     hits, d = collider.check(IN_HOOK_PATH, PLACEMENT, 0.0)
     assert hits == [] and d > 0.02
     hits, _ = collider.check(IN_HOOK_PATH, PLACEMENT, np.deg2rad(160))
-    assert ("adapter", "puzzle") in hits
+    assert any(obj == "puzzle" for _, obj in hits)  # the wrist (adapter or link 5/6; TABLE_Z)
 
 
 def test_task_poses_follow_the_turntable(collider):

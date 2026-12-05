@@ -55,12 +55,14 @@ def test_robot_clear_of_cell(robot, q):
 
 
 def test_table_cuts_the_foot():
-    """The table is 25 mm below the top of the robot's foot (the square bottom
-    50.8 mm of the base mesh), which sits in a cut-out of the table."""
+    """The table cuts the robot's foot (the square bottom 50.8 mm of the base mesh, in a
+    cut-out of the table): 25 mm below its top, raised 9.4 mm to fit the lab's height
+    checks (cell.py, 2026-12-05)."""
     from common.cell import FOOT_TOP_Z
     base = load_urdf(MODELS / "crs93.urdf").collision_scene.dump(concatenate=True)
     assert base.bounds[0, 2] == pytest.approx(FOOT_TOP_Z - 0.0508, abs=1e-4)
-    assert TABLE_Z == pytest.approx(FOOT_TOP_Z - 0.025)
+    assert TABLE_Z == pytest.approx(FOOT_TOP_Z - 0.025 + 0.0094)
+    assert FOOT_TOP_Z - 0.0508 < TABLE_Z < FOOT_TOP_Z
 
 
 def test_camera_rail_post_on_cage():

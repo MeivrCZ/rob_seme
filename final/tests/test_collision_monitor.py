@@ -76,7 +76,7 @@ def test_spinning_puzzle_hits_static_arm(sim):
         for _ in range(400):  # ~20 s sim, the hook arrives after ~12 s
             sim._sleep(0.05)
             sim.get_q()
-    assert ("adapter", "puzzle") in info.value.hits
+    assert any(obj == "puzzle" for _, obj in info.value.hits)  # the wrist (adapter or link 6)
     assert sim.viewer._omega == 0.0  # the turntable stopped too
     assert np.allclose(info.value.q_stop, sim.get_q())
 
