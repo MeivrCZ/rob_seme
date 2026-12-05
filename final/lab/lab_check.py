@@ -1443,9 +1443,9 @@ BASE_PRE = 0.10  # m, the pose before: this much higher
 BASE_WHAT = {
     "near": "ring's outer edge -> base edge, on the side TOWARD the robot",
     "far": "ring's outer edge -> base edge, on the side AWAY from the robot",
-    "left": "ring's outer edge -> base edge, on the LEFT (standing behind the robot, "
-            "looking at the base)",
-    "right": "ring's outer edge -> base edge, on the RIGHT (same view)",
+    "left": "ring's outer edge -> base edge, on the LEFT as in the camera image (seen "
+            "from above, the robot at the TOP: the robot's own right)",
+    "right": "ring's outer edge -> base edge, on the RIGHT (same view: the robot's left)",
     "height": "base plate's white top -> the ring's lower face (correct for the drop "
               "when the brakes engage)"}
 
@@ -1471,7 +1471,8 @@ def ring_vs_base(model, q: np.ndarray, kin, theta: float = 0.0) -> dict:
     c, n = R[:3, 3], R[:3, 2]
     lower = min(c[2], c[2] - RING_THICKNESS * n[2]) - BASE_PLATE_TOP
     out_dir = B[:2, 3] / np.linalg.norm(B[:2, 3])  # from the robot to the base, world
-    left_dir = np.array([-out_dir[1], out_dir[0]])
+    # left in the camera image (seen from above, the robot at the top): the robot's right
+    left_dir = np.array([out_dir[1], -out_dir[0]])
     out = {}
     for name, want in (("far", out_dir), ("near", -out_dir), ("left", left_dir),
                        ("right", -left_dir)):
@@ -1579,7 +1580,8 @@ def base_round(robot, sim, calibration, args, log: Log, k: int) -> dict:
     if off:
         log("  the real base centre vs the camera's: "
             + ", ".join(f"{v:+.1f} mm {name}" for name, v in off.items())
-            + "  (far: away from the robot; left: standing behind the robot; lower: the "
+            + "  (far: away from the robot; left: as in the camera image, the robot at the "
+              "top; lower: the "
               "ring is that much higher than the model, i.e. the base lower)")
     confirm(args, "Back to q_home the same way.")
     move_along(robot, route[-2::-1], log)
