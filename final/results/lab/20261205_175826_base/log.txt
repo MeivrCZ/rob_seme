@@ -1,0 +1,16 @@
+lab check 'base' (REAL ROBOT); results in /home/dvorapro/Desktop/semestralka/rob_seme/final/results/lab/20261205_175826_base
+real robot at q_home
+calibration: /home/dvorapro/Desktop/semestralka/rob_seme/final/data/calibration/homography_20261205_175242.json
+
+=== round 1 ===
+base from 5 images: (623.6, -134.2) mm, yaw -135.05 deg (markers [1, 1, 1, 1, 1], ids [2]; spread 0.3 mm)
+route: q_home, 10 cm above, the ring flat over the base centre; least soft clearance 10.9 mm
+  at [-11.4, -66.1, -71.1, 0.0, -42.8, 3.6] deg
+
+  the model says (mm), ring centred over the base:
+    near       28.0   (ring's outer edge -> base edge, on the side TOWARD the robot)
+    far        28.0   (ring's outer edge -> base edge, on the side AWAY from the robot)
+    left       28.1   (ring's outer edge -> base edge, on the LEFT (standing behind the robot, looking at the base))
+    right      27.9   (ring's outer edge -> base edge, on the RIGHT (same view))
+    height     26.4   (base plate's white top -> the ring's lower face (correct for the drop when the brakes engage))
+    (the ring is tilted 0.0 deg from flat)

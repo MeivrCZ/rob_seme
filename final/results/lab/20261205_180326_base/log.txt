@@ -1,0 +1,69 @@
+lab check 'base' (REAL ROBOT); results in /home/dvorapro/Desktop/semestralka/rob_seme/final/results/lab/20261205_180326_base
+real robot at q_home
+calibration: /home/dvorapro/Desktop/semestralka/rob_seme/final/data/calibration/homography_20261205_175242.json
+
+=== round 1 ===
+base from 5 images: (644.5, -154.0) mm, yaw -116.40 deg (markers [1, 1, 1, 1, 1], ids [2]; spread 0.2 mm)
+route: q_home, 10 cm above, the ring flat over the base centre; least soft clearance 10.9 mm
+  at [-13.0, -69.6, -63.2, 0.0, -47.1, 2.0] deg
+
+  the model says (mm), ring centred over the base:
+    near       28.0   (ring's outer edge -> base edge, on the side TOWARD the robot)
+    far        28.0   (ring's outer edge -> base edge, on the side AWAY from the robot)
+    left       28.1   (ring's outer edge -> base edge, on the LEFT (standing behind the robot, looking at the base))
+    right      27.9   (ring's outer edge -> base edge, on the RIGHT (same view))
+    height     26.4   (base plate's white top -> the ring's lower face (correct for the drop when the brakes engage))
+    (the ring is tilted 0.0 deg from flat)
+    measured near: 31.0 mm, model 28.0 mm, difference +3.0 mm
+    measured far: 26.0 mm, model 28.0 mm, difference -2.0 mm
+    measured left: 39.0 mm, model 28.1 mm, difference +10.9 mm
+    measured right: 17.0 mm, model 27.9 mm, difference -10.9 mm
+    measured height: 14.0 mm, model 26.4 mm, difference -12.4 mm
+  the real base centre vs the camera's: -2.5 mm far, +10.9 mm left, -12.4 mm lower  (far: away from the robot; left: standing behind the robot; lower: the ring is that much higher than the model, i.e. the base lower)
+  at [0.0, 0.1, -45.0, 0.0, -45.0, -0.0] deg
+
+=== round 2 ===
+base from 5 images: (367.4, -116.7) mm, yaw -122.25 deg (markers [1, 1, 1, 1, 1], ids [1]; spread 0.0 mm)
+route: q_home, 10 cm above, the ring flat over the base centre; least soft clearance 10.9 mm
+  at [2.8, -52.3, -105.2, 0.0, -22.6, 92.8] deg
+
+  the model says (mm), ring centred over the base:
+    near       27.9   (ring's outer edge -> base edge, on the side TOWARD the robot)
+    far        28.1   (ring's outer edge -> base edge, on the side AWAY from the robot)
+    left       28.1   (ring's outer edge -> base edge, on the LEFT (standing behind the robot, looking at the base))
+    right      27.9   (ring's outer edge -> base edge, on the RIGHT (same view))
+    height     26.4   (base plate's white top -> the ring's lower face (correct for the drop when the brakes engage))
+    (the ring is tilted 0.0 deg from flat)
+    measured near: 20.0 mm, model 27.9 mm, difference -7.9 mm
+    measured far: 37.0 mm, model 28.1 mm, difference +8.9 mm
+    measured left: 37.0 mm, model 28.1 mm, difference +8.9 mm
+    measured right: 19.0 mm, model 27.9 mm, difference -8.9 mm
+    measured height: 16.0 mm, model 26.4 mm, difference -10.4 mm
+  the real base centre vs the camera's: +8.4 mm far, +8.9 mm left, -10.4 mm lower  (far: away from the robot; left: standing behind the robot; lower: the ring is that much higher than the model, i.e. the base lower)
+  at [0.0, 0.1, -45.0, 0.0, -45.0, -0.0] deg
+
+=== round 3 ===
+base from 5 images: (512.0, -18.0) mm, yaw -87.91 deg (markers [2, 2, 2, 2, 2], ids [1, 2]; spread 0.0 mm)
+route: q_home, 10 cm above, the ring flat over the base centre; least soft clearance 10.9 mm
+  at [10.5, -57.1, -92.4, 0.0, -30.6, 55.5] deg
+
+  the model says (mm), ring centred over the base:
+    near       27.9   (ring's outer edge -> base edge, on the side TOWARD the robot)
+    far        28.1   (ring's outer edge -> base edge, on the side AWAY from the robot)
+    left       28.1   (ring's outer edge -> base edge, on the LEFT (standing behind the robot, looking at the base))
+    right      27.9   (ring's outer edge -> base edge, on the RIGHT (same view))
+    height     26.4   (base plate's white top -> the ring's lower face (correct for the drop when the brakes engage))
+    (the ring is tilted 0.0 deg from flat)
+    measured near: 20.0 mm, model 27.9 mm, difference -7.9 mm
+    measured far: 36.0 mm, model 28.1 mm, difference +7.9 mm
+    measured left: 38.0 mm, model 28.1 mm, difference +9.9 mm
+    measured right: 18.0 mm, model 27.9 mm, difference -9.9 mm
+    measured height: 15.0 mm, model 26.4 mm, difference -11.4 mm
+  the real base centre vs the camera's: +7.9 mm far, +9.9 mm left, -11.4 mm lower  (far: away from the robot; left: standing behind the robot; lower: the ring is that much higher than the model, i.e. the base lower)
+  at [0.0, 0.1, -45.0, 0.0, -45.0, -0.0] deg
+
+=== summary: the real base centre vs the camera's [mm] ===
+  markers [2], yaw -116 deg: -2.5 far, +10.9 left, -12.4 lower
+  markers [1], yaw -122 deg: +8.4 far, +8.9 left, -10.4 lower
+  markers [1, 2], yaw -88 deg: +7.9 far, +9.9 left, -11.4 lower
+  the same offset whatever is visible: the calibration (homography / marker height); different per marker: the marker offsets (DEFAULT_OFFSETS_UV)
