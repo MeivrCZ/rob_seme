@@ -1,0 +1,1 @@
+lab check 'geometry' (REAL ROBOT); results in /home/dvorapro/Desktop/semestralka/rob_seme/final/results/lab/20261205_145005_geometry

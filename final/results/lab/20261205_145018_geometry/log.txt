@@ -1,0 +1,16 @@
+lab check 'geometry' (REAL ROBOT); results in /home/dvorapro/Desktop/semestralka/rob_seme/final/results/lab/20261205_145018_geometry
+real robot at q_home
+calibration: /home/dvorapro/Desktop/semestralka/rob_seme/final/data/calibration/homography_20261205_143933.json
+
+=== round 1: turntable standing ===
+base from 5 images: (575.5, 94.7) mm, yaw -169.14 deg (markers [2, 2, 2, 2, 2]; spread 0.0 mm)
+route: q_home, 10 cm out, then the ring +30 mm, +15 mm, -15 mm before the open end; least soft clearance 13.6 mm
+  at [-157.3, 64.5, 95.1, -167.4, 70.0, 40.6] deg
+
+  stop 1: entry +30 mm; the model says (mm):
+    axial         23.2   (open end -> ring along the bar (outside: to the ring's near face; over the bar: NEGATIVE, the bar sticking out past the ring))
+    above         25.1   (hole edge -> bar, above the bar)
+    below         24.9   (hole edge -> bar, below the bar)
+    robot side    24.8   (hole edge -> bar, on the side facing the robot)
+    far side      25.2   (hole edge -> bar, on the side away from the robot)
+    (the ring is tilted 0.0 deg from square to the bar)

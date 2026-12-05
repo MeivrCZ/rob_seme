@@ -1,0 +1,133 @@
+lab check 'geometry' (REAL ROBOT); results in /home/dvorapro/Desktop/semestralka/rob_seme/final/results/lab/20261205_145751_geometry
+real robot at q_home
+calibration: /home/dvorapro/Desktop/semestralka/rob_seme/final/data/calibration/homography_20261205_143933.json
+
+=== round 1: turntable standing ===
+base from 5 images: (575.1, 94.6) mm, yaw -170.27 deg (markers [2, 2, 2, 2, 2]; spread 0.0 mm)
+route: q_home, 10 cm out, then the ring +30 mm, +15 mm, -15 mm before the open end; least soft clearance 13.6 mm
+  at [-156.8, 64.6, 94.6, -165.6, 69.8, 40.0] deg
+
+  stop 1: entry +30 mm; the model says (mm):
+    axial         23.2   (open end -> ring along the bar (outside: to the ring's near face; over the bar: NEGATIVE, the bar sticking out past the ring))
+    above         25.0   (hole edge -> bar, above the bar)
+    below         25.0   (hole edge -> bar, below the bar)
+    robot side    24.8   (hole edge -> bar, on the side facing the robot)
+    far side      25.2   (hole edge -> bar, on the side away from the robot)
+    (the ring is tilted 0.1 deg from square to the bar)
+    measured axial: 10.0 mm, model 23.2 mm, difference -13.2 mm
+  at [-157.3, 65.7, 91.3, -165.9, 67.5, 39.5] deg
+
+  stop 2: entry +15 mm; the model says (mm):
+    axial          8.2   (open end -> ring along the bar (outside: to the ring's near face; over the bar: NEGATIVE, the bar sticking out past the ring))
+    above         25.0   (hole edge -> bar, above the bar)
+    below         25.0   (hole edge -> bar, below the bar)
+    robot side    25.1   (hole edge -> bar, on the side facing the robot)
+    far side      24.9   (hole edge -> bar, on the side away from the robot)
+    (the ring is tilted 0.0 deg from square to the bar)
+    measured axial: -7.0 mm, model 8.2 mm, difference -15.2 mm
+  at [-158.2, 68.1, 84.2, -166.4, 62.9, 38.7] deg
+
+  stop 3: entry -15 mm; the model says (mm):
+    axial        -15.1   (open end -> ring along the bar (outside: to the ring's near face; over the bar: NEGATIVE, the bar sticking out past the ring))
+    above         24.8   (hole edge -> bar, above the bar)
+    below         25.2   (hole edge -> bar, below the bar)
+    robot side    25.1   (hole edge -> bar, on the side facing the robot)
+    far side      24.9   (hole edge -> bar, on the side away from the robot)
+    (the ring is tilted 0.0 deg from square to the bar)
+    measured axial: -36.0 mm, model -15.1 mm, difference -20.9 mm
+  at [0.1, -0.1, -45.0, 0.0, -45.1, -0.0] deg
+
+=== round 2: turntable standing ===
+base from 5 images: (567.2, -164.5) mm, yaw +133.21 deg (markers [1, 1, 1, 1, 1]; spread 0.2 mm)
+route: q_home, 10 cm out, then the ring +30 mm, +15 mm, -15 mm before the open end; least soft clearance 19.3 mm
+  at [5.2, -48.9, -75.7, -113.9, -59.7, -93.8] deg
+
+  stop 1: entry +30 mm; the model says (mm):
+    axial         22.4   (open end -> ring along the bar (outside: to the ring's near face; over the bar: NEGATIVE, the bar sticking out past the ring))
+    above         25.1   (hole edge -> bar, above the bar)
+    below         24.9   (hole edge -> bar, below the bar)
+    robot side    24.1   (hole edge -> bar, on the side facing the robot)
+    far side      25.9   (hole edge -> bar, on the side away from the robot)
+    (the ring is tilted 0.1 deg from square to the bar)
+    measured axial: 18.0 mm, model 22.4 mm, difference -4.4 mm
+    measured robot side: 18.0 mm, model 24.1 mm, difference -6.1 mm
+    measured far side: 30.0 mm, model 25.9 mm, difference +4.1 mm
+  at [4.1, -50.4, -73.0, -114.1, -58.2, -94.7] deg
+
+  stop 2: entry +15 mm; the model says (mm):
+    axial          8.1   (open end -> ring along the bar (outside: to the ring's near face; over the bar: NEGATIVE, the bar sticking out past the ring))
+    above         24.9   (hole edge -> bar, above the bar)
+    below         25.1   (hole edge -> bar, below the bar)
+    robot side    24.9   (hole edge -> bar, on the side facing the robot)
+    far side      25.1   (hole edge -> bar, on the side away from the robot)
+    (the ring is tilted 0.0 deg from square to the bar)
+    measured axial: 3.0 mm, model 8.1 mm, difference -5.1 mm
+    measured above: 18.0 mm, model 24.9 mm, difference -6.9 mm
+    measured below: 33.0 mm, model 25.1 mm, difference +7.9 mm
+    measured robot side: 13.0 mm, model 24.9 mm, difference -11.9 mm
+    measured far side: 41.0 mm, model 25.1 mm, difference +15.9 mm
+  at [1.6, -53.7, -66.8, -114.3, -55.1, -96.7] deg
+
+  stop 3: entry -15 mm; the model says (mm):
+    axial        -15.2   (open end -> ring along the bar (outside: to the ring's near face; over the bar: NEGATIVE, the bar sticking out past the ring))
+    above         24.7   (hole edge -> bar, above the bar)
+    below         25.3   (hole edge -> bar, below the bar)
+    robot side    24.8   (hole edge -> bar, on the side facing the robot)
+    far side      25.2   (hole edge -> bar, on the side away from the robot)
+    (the ring is tilted 0.0 deg from square to the bar)
+  at [-0.0, 0.1, -45.0, 0.0, -45.0, 0.0] deg
+
+=== round 3: turntable standing ===
+base from 5 images: (599.4, 128.1) mm, yaw -135.26 deg (markers [1, 1, 1, 1, 1]; spread 0.3 mm)
+route: q_home, 10 cm out, then the ring +30 mm, +15 mm, -15 mm before the open end; least soft clearance 19.3 mm
+  at [8.0, -33.4, -103.6, -45.6, 56.9, 164.2] deg
+
+  stop 1: entry +30 mm; the model says (mm):
+    axial         23.2   (open end -> ring along the bar (outside: to the ring's near face; over the bar: NEGATIVE, the bar sticking out past the ring))
+    above         25.5   (hole edge -> bar, above the bar)
+    below         24.5   (hole edge -> bar, below the bar)
+    robot side    24.9   (hole edge -> bar, on the side facing the robot)
+    far side      25.1   (hole edge -> bar, on the side away from the robot)
+    (the ring is tilted 0.0 deg from square to the bar)
+    measured axial: 2.5 mm, model 23.2 mm, difference -20.7 mm
+    measured above: 13.5 mm, model 25.5 mm, difference -12.0 mm
+    measured below: 32.0 mm, model 24.5 mm, difference +7.5 mm
+    measured robot side: 32.0 mm, model 24.9 mm, difference +7.1 mm
+    measured far side: 21.0 mm, model 25.1 mm, difference -4.1 mm
+  at [9.3, -35.1, -100.7, -44.8, 55.4, 164.5] deg
+
+  stop 2: entry +15 mm; the model says (mm):
+    axial          8.1   (open end -> ring along the bar (outside: to the ring's near face; over the bar: NEGATIVE, the bar sticking out past the ring))
+    above         24.6   (hole edge -> bar, above the bar)
+    below         25.4   (hole edge -> bar, below the bar)
+    robot side    24.6   (hole edge -> bar, on the side facing the robot)
+    far side      25.4   (hole edge -> bar, on the side away from the robot)
+    (the ring is tilted 0.0 deg from square to the bar)
+    measured axial: -14.0 mm, model 8.1 mm, difference -22.1 mm
+    measured above: 17.0 mm, model 24.6 mm, difference -7.6 mm
+    measured below: 32.0 mm, model 25.4 mm, difference +6.6 mm
+    measured robot side: 37.0 mm, model 24.6 mm, difference +12.4 mm
+    measured far side: 12.0 mm, model 25.4 mm, difference -13.4 mm
+  at [11.6, -38.5, -94.8, -43.7, 52.4, 165.2] deg
+
+  stop 3: entry -15 mm; the model says (mm):
+    axial        -15.4   (open end -> ring along the bar (outside: to the ring's near face; over the bar: NEGATIVE, the bar sticking out past the ring))
+    above         24.6   (hole edge -> bar, above the bar)
+    below         25.4   (hole edge -> bar, below the bar)
+    robot side    24.5   (hole edge -> bar, on the side facing the robot)
+    far side      25.5   (hole edge -> bar, on the side away from the robot)
+    (the ring is tilted 0.1 deg from square to the bar)
+    measured axial: -43.0 mm, model -15.4 mm, difference -27.6 mm
+    measured above: 18.0 mm, model 24.6 mm, difference -6.6 mm
+    measured below: 30.0 mm, model 25.4 mm, difference +4.6 mm
+    measured robot side: 35.0 mm, model 24.5 mm, difference +10.5 mm
+    measured far side: 10.0 mm, model 25.5 mm, difference -15.5 mm
+  at [0.0, 0.1, -45.0, 0.0, -45.1, -0.0] deg
+
+=== summary: measured - model [mm] ===
+  axial      n 8: mean -16.2, min -27.6, max -4.4
+  robot side n 5: mean +2.4, min -11.9, max +12.4
+  far side   n 5: mean -2.6, min -15.5, max +15.9
+  above      n 4: mean -8.3, min -12.0, max -6.6
+  below      n 4: mean +6.7, min +4.6, max +7.9
+  all within ~2 mm at every angle: the static geometry holds (look at perception while spinning); a consistent or angle-dependent offset: the geometry model is off

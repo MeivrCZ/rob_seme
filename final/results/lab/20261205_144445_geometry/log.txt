@@ -1,0 +1,33 @@
+lab check 'geometry' (REAL ROBOT); results in /home/dvorapro/Desktop/semestralka/rob_seme/final/results/lab/20261205_144445_geometry
+real robot at q_home
+calibration: /home/dvorapro/Desktop/semestralka/rob_seme/final/data/calibration/homography_20261205_143933.json
+
+=== round 1: turntable standing ===
+base from 5 images: (526.4, -13.1) mm, yaw +85.80 deg (markers [1, 1, 1, 1, 1]; spread 0.2 mm)
+no reachable, free pose with the ring square to the bar here: the open end points 78 deg away from the line to the robot (0 = straight away from it); turn the turntable so the open end points more toward the robot or sideways
+
+=== round 2: turntable standing ===
+base from 5 images: (527.3, -8.9) mm, yaw +69.54 deg (markers [1, 1, 1, 1, 1]; spread 0.2 mm)
+no reachable, free pose with the ring square to the bar here: the open end points 62 deg away from the line to the robot (0 = straight away from it); turn the turntable so the open end points more toward the robot or sideways
+
+=== round 3: turntable standing ===
+base from 5 images: (522.0, 16.9) mm, yaw +22.37 deg (markers [2, 2, 2, 2, 2]; spread 0.0 mm)
+no reachable, free pose with the ring square to the bar here: the open end points 18 deg away from the line to the robot (0 = straight away from it); turn the turntable so the open end points more toward the robot or sideways
+
+=== round 4: turntable standing ===
+base from 5 images: (512.9, -2.8) mm, yaw -24.26 deg (markers [2, 2, 2, 2, 2]; spread 0.0 mm)
+no reachable, free pose with the ring square to the bar here: the open end points 21 deg away from the line to the robot (0 = straight away from it); turn the turntable so the open end points more toward the robot or sideways
+
+=== round 5: turntable standing ===
+base from 5 images: (533.3, -95.9) mm, yaw -104.43 deg (markers [2, 2, 2, 2, 2]; spread 0.0 mm)
+no collision-free route to the poses in the soft model
+
+=== round 6: turntable standing ===
+base from 5 images: (600.5, -110.1) mm, yaw -75.93 deg (markers [1, 1, 1, 1, 1]; spread 0.2 mm)
+no reachable, free pose with the ring square to the bar here: the open end points 59 deg away from the line to the robot (0 = straight away from it); turn the turntable so the open end points more toward the robot or sideways
+
+=== round 7: turntable standing ===
+base from 5 images: (579.7, 224.7) mm, yaw -68.00 deg (markers [1, 1, 1, 1, 1]; spread 0.2 mm)
+no reachable, free pose with the ring square to the bar here: the open end points 81 deg away from the line to the robot (0 = straight away from it); turn the turntable so the open end points more toward the robot or sideways
+
+=== round 8: turntable standing ===
