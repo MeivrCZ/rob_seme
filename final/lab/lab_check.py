@@ -21,6 +21,11 @@ period, the motion profile, the delays, blending and the camera timing):
                            goes there (turntable stopped), the turntable is turned by
                            hand, every second the model's gap at the angle the camera
                            sees; measure the real gap at the closest point
+    geometry    MOVES      the static geometry test: the turntable stopped, the base
+                           measured, the hoop put square to the bar 30 and 15 mm before
+                           its open end and 15 mm over it; at each stop the model's gaps
+                           (open end -> ring, hole edge -> bar on 4 sides) to measure;
+                           repeated at several turntable angles
 
 Usage, from the repo root (on the station PC; --sim: the same against the standalone
 simulator, to try the script first):
@@ -31,6 +36,7 @@ simulator, to try the script first):
     uv run final/lab/lab_check.py turntable --calibration FILE [--sim]
     uv run final/lab/lab_check.py fov [--calibration FILE] [--sim]
     uv run final/lab/lab_check.py waitpose --run 20261201_172711 [--calibration FILE] [--sim]
+    uv run final/lab/lab_check.py geometry [--calibration FILE] [--sim]
 
 Safety (real robot): the script NEVER homes (homing is not collision checked): home
 the robot by hand first and leave it in q_home; the script refuses to start
@@ -897,8 +903,290 @@ def cmd_waitpose(args, log: Log) -> dict:
                 "approach": how, "samples": rows, "note": note}
 
 
+# --- geometry ---
+# The static geometry test (user, 2026-12-05): the turntable STOPPED, the base measured
+# by the camera, the hoop put where the model says the puzzle is: a waiting pose with
+# the ring square to the top bar and coaxial with it (entry GEOMETRY_ENTRIES before the
+# open end), then closer, then over the bar. At each stop the check prints what the
+# operator should measure (the gap from the bar's open end to the ring, the gaps
+# between the bar and the hole's edge on all four sides) and logs it against the
+# measured values. Repeated at several turntable angles: if the model holds every time,
+# the problem is in perception while spinning; if not, in the geometry model.
+
+GEOMETRY_SPEED = 0.2
+GEOMETRY_ENTRIES = (0.030, 0.015, -0.015)  # m before the open end (negative: over the bar)
+GEOMETRY_PRE = 0.10  # m: the pose before the first stop, this much farther out along the bar
+GEOMETRY_IMAGES = 5  # images of the standing base, averaged
+
+
+def static_base(robot, detector, calibration, log: Log):
+    """The standing base from GEOMETRY_IMAGES images: xy [m] (median), yaw [rad] (mean)."""
+    from perception.turntable_orbit import MARKER_HEIGHT_ABOVE_TABLE_M, measure_base
+    marker_z = calibration.table_z_m + MARKER_HEIGHT_ABOVE_TABLE_M
+    found = []
+    for _ in range(GEOMETRY_IMAGES):
+        image = robot.grab_image()
+        m = None if image is None else measure_base(image, time.monotonic(), detector,
+                                                     calibration, marker_z)
+        if m is not None:
+            found.append(m)
+    if len(found) < 3:
+        raise SystemExit(f"the base was found in {len(found)} of {GEOMETRY_IMAGES} images: "
+                         f"not enough (is it in view, the robot out of the way?)")
+    xy = np.median([m.xy for m in found], axis=0)
+    yaw = float(np.angle(np.mean([np.exp(1j * m.yaw) for m in found])))
+    spread = 1000 * float(np.max(np.linalg.norm([m.xy - xy for m in found], axis=1)))
+    log(f"base from {len(found)} images: ({1000 * xy[0]:.1f}, {1000 * xy[1]:.1f}) mm, yaw "
+        f"{np.rad2deg(yaw):+.2f} deg (markers {[m.n_markers for m in found]}; spread "
+        f"{spread:.1f} mm)")
+    return xy, yaw
+
+
+def static_model(xy: np.ndarray, yaw: float):
+    """A standing TurntableModel (theta 0) whose base is at the measured xy and yaw."""
+    from common.contracts import TurntableModel
+    zero = TurntableModel(axis_xy=np.zeros(2), base_offset=np.zeros(2), base_yaw=0.0,
+                          direction=1, omega=0.0)
+    B = zero.base_T(0.0)
+    return TurntableModel(axis_xy=np.asarray(xy) - B[:2, 3], base_offset=np.zeros(2),
+                          base_yaw=yaw - float(np.arctan2(B[1, 0], B[0, 0])), direction=1,
+                          omega=0.0)
+
+
+def ring_vs_bar(model, q: np.ndarray, kin, theta: float = 0.0) -> dict:
+    """What to measure with the hoop at q and the puzzle where @model puts it [mm]: the
+    gap from the bar's open end to the ring (along the bar; negative: the ring is over
+    the bar, then the bar sticks out past the ring's outer face by -axial), and the gaps
+    between the hole's edge and the bar's faces (above, below, robot side, far side)."""
+    from common.hoop_pose import ring_in_flange
+    from planning.wire import BAR_HALF, OPEN_END_X, RING_INNER_RADIUS, RING_THICKNESS, TOP_Z
+    P = model.puzzle_T(theta)
+    R = np.linalg.inv(P) @ kin.fk(q) @ ring_in_flange()  # the ring in the puzzle frame
+    c, n = R[:3, 3], R[:3, 2]
+    faces = c[0] + np.array([0.0, -RING_THICKNESS]) * n[0]  # x of the two faces
+    near, outer = float(faces.min()), float(faces.max())
+    axial = near - OPEN_END_X if near > OPEN_END_X else -(OPEN_END_X - outer)
+    y_world = P[:3, 1]  # puzzle +y in the robot frame: which side faces the robot?
+    plus_far = float(np.dot(y_world[:2], (P @ np.append(c, 1.0))[:2])) > 0
+    gap_plus = RING_INNER_RADIUS - BAR_HALF - c[1]
+    gap_minus = RING_INNER_RADIUS - BAR_HALF + c[1]
+    return {"axial": 1000 * axial,
+            "above": 1000 * (c[2] + RING_INNER_RADIUS - TOP_Z - BAR_HALF),
+            "below": 1000 * (TOP_Z - BAR_HALF - c[2] + RING_INNER_RADIUS),
+            "robot side": 1000 * (gap_minus if plus_far else gap_plus),
+            "far side": 1000 * (gap_plus if plus_far else gap_minus),
+            "ring tilt deg": float(np.rad2deg(np.arccos(min(1.0, abs(n[0])))))}
+
+
+GEOMETRY_WHAT = {
+    "axial": "open end -> ring along the bar (outside: to the ring's near face; "
+             "over the bar: NEGATIVE, the bar sticking out past the ring)",
+    "above": "hole edge -> bar, above the bar",
+    "below": "hole edge -> bar, below the bar",
+    "robot side": "hole edge -> bar, on the side facing the robot",
+    "far side": "hole edge -> bar, on the side away from the robot"}
+
+
+def geometry_poses(kin, scene, model, log: Log) -> list[np.ndarray] | None:
+    """q_home, the pose GEOMETRY_PRE out, then one per GEOMETRY_ENTRIES: the ring square
+    to the bar (tilt 0, any roll), the first the freest, each next the IK closest to the
+    previous; None if no free route."""
+    from common.hoop_pose import candidates, orientation_grid
+    from execution.timing import RobotTiming
+    from planning.wire import wire_path
+    grid = orientation_grid(tilts=np.array([0.0]))
+
+    def at(entry):
+        qs, _ = candidates(kin, model.checkpoint_T(wire_path(0, entry), 0, 0.0), grid, face=-1)
+        return [q for q in qs if scene.clearance(q, 0.0).free]
+
+    first = at(GEOMETRY_ENTRIES[0])
+    if not first:
+        P = model.puzzle_T(0.0)
+        tip = P @ np.array([0.085, 0.0, 0.155, 1.0])
+        out = P[:2, 0] / np.linalg.norm(P[:2, 0])  # the top bar's outward direction
+        away = float(np.rad2deg(np.arccos(np.clip(np.dot(out, tip[:2] / np.linalg.norm(tip[:2])),
+                                                  -1, 1))))
+        log(f"no reachable, free pose with the ring square to the bar here: the open end "
+            f"points {away:.0f} deg away from the line to the robot (0 = straight away from "
+            f"it); turn the turntable so the open end points more toward the robot or sideways")
+        return None
+    first.sort(key=lambda q: -scene.clearance(q, 0.0).distance)
+    timing = RobotTiming(kin, GEOMETRY_SPEED)
+    for q0 in first[:20]:
+        route = [kin.q_home]
+        pre = at(GEOMETRY_ENTRIES[0] + GEOMETRY_PRE)
+        if not pre:
+            continue
+        route.append(min(pre, key=lambda q: np.abs(q - q0).max()))
+        route.append(q0)
+        for e in GEOMETRY_ENTRIES[1:]:
+            nxt = at(e)
+            if not nxt:
+                break
+            route.append(min(nxt, key=lambda q: np.abs(q - route[-1]).max()))
+        if len(route) != 2 + len(GEOMETRY_ENTRIES):
+            continue
+        checks, _ = check_moves_static(scene, timing, route)
+        if not any(c.hits for c in checks):
+            log(f"route: q_home, {100 * GEOMETRY_PRE:.0f} cm out, then the ring "
+                + ", ".join(f"{1000 * e:+.0f} mm" for e in GEOMETRY_ENTRIES)
+                + f" before the open end; least soft clearance "
+                  f"{1000 * min(c.clearance for c in checks):.1f} mm")
+            return route
+    log("no collision-free route to the poses in the soft model")
+    return None
+
+
+def check_moves_static(scene, timing, qs):
+    """check_moves with the turntable standing at 0."""
+    from planning.moves import check_moves
+    return check_moves(scene, lambda t: 0.0, 0.0, timing, np.array(qs), np.zeros(len(qs), int))
+
+
+def ask_measured(args) -> dict:
+    """The operator's measured values [mm] (blank: not measured)."""
+    out = {}
+    if args.sim:
+        return out
+    for key, what in GEOMETRY_WHAT.items():
+        while True:
+            text = input(f"    measured {key} [mm] ({what}; blank = skip): ").strip()
+            if not text:
+                break
+            try:
+                out[key] = float(text.replace(",", "."))
+                break
+            except ValueError:
+                print("    a number in mm, please")
+    return out
+
+
+def geometry_round(robot, sim, calibration, args, log: Log, k: int) -> dict:
+    """One turntable angle: the base measured, the poses visited, model vs measured."""
+    from perception.aruco_block_detector import ArucoBlockDetector
+    from planning.soft_collision import SoftScene
+    log(f"\n=== round {k}: turntable standing ===")
+    xy, yaw = static_base(robot, ArucoBlockDetector(), calibration, log)
+    model = static_model(xy, yaw)
+    truth = None
+    if sim is not None:  # the simulator's true puzzle, for comparison
+        truth = sim_truth_model(sim)
+        truth_theta = sim.truth_angle(time.monotonic())
+    scene = SoftScene(model)
+    route = geometry_poses(robot, scene, model, log)
+    if route is None:
+        return {"base_xy_mm": (1000 * xy).tolist(), "base_yaw_deg": float(np.rad2deg(yaw)),
+                "route": None}
+    stops = []
+    confirm(args, f"The turntable STOPPED. The robot moves at speed {GEOMETRY_SPEED}: "
+                  f"{100 * GEOMETRY_PRE:.0f} cm in front of the bar's open end, then the ring "
+                  f"square to the bar {1000 * GEOMETRY_ENTRIES[0]:.0f} mm before it.")
+    robot.set_speed_relative(GEOMETRY_SPEED)
+    move_along(robot, route[1:3], log)
+    for i, entry in enumerate(GEOMETRY_ENTRIES):
+        if i > 0:
+            confirm(args, f"Next: the ring {1000 * entry:+.0f} mm "
+                          f"{'before the open end' if entry > 0 else '(OVER the bar)'} "
+                          f"(Enter; anything else skips the rest and goes back).") \
+                if not args.sim else None
+            move_along(robot, [route[2 + i]], log)
+        q = robot.get_q()
+        pred = ring_vs_bar(model, q, robot)
+        log(f"\n  stop {i + 1}: entry {1000 * entry:+.0f} mm; the model says (mm):")
+        for key, what in GEOMETRY_WHAT.items():
+            line = f"    {key:10s} {pred[key]:7.1f}   ({what})"
+            if truth is not None:
+                line += f"   truth {ring_vs_bar(truth, q, robot, truth_theta)[key]:7.1f}"
+            log(line)
+        log(f"    (the ring is tilted {pred['ring tilt deg']:.1f} deg from square to the bar)")
+        measured = ask_measured(args)
+        for key, value in measured.items():
+            log(f"    measured {key}: {value:.1f} mm, model {pred[key]:.1f} mm, "
+                f"difference {value - pred[key]:+.1f} mm")
+        stops.append({"entry_mm": 1000 * entry, "q_deg": np.rad2deg(q).tolist(),
+                      "model_mm": pred, "measured_mm": measured,
+                      **({"truth_mm": ring_vs_bar(truth, q, robot, truth_theta)}
+                         if truth is not None else {})})
+    confirm(args, "Back to q_home the same way.")
+    move_along(robot, route[-2::-1], log)
+    return {"base_xy_mm": (1000 * xy).tolist(), "base_yaw_deg": float(np.rad2deg(yaw)),
+            "stops": stops}
+
+
+def sim_truth_model(sim):
+    """The simulator's true standing task as a TurntableModel."""
+    from common.contracts import TurntableModel
+    p = sim.placement if hasattr(sim, "placement") else None
+    if p is None:
+        return None
+    return TurntableModel(axis_xy=np.asarray(p.turntable_xy, float),
+                          base_offset=np.asarray(p.base_xy, float), base_yaw=float(p.base_yaw),
+                          direction=1, omega=0.0)
+
+
+def cmd_geometry(args, log: Log) -> dict:
+    """The static geometry test at several turntable angles (see above)."""
+    from perception.homography import Homography
+    rounds = []
+    with connected(args, log) as (robot, sim):
+        if sim is not None:
+            from common.cell import WORK_AREA_XY
+            from common.placement import TaskScene
+            placement = TaskScene().random_placement(np.random.default_rng(args.seed),
+                                                     WORK_AREA_XY)
+            sim.set_placement(placement)
+            sim.placement = placement
+            calibration = simulated_calibration()
+        else:
+            cal = args.calibration or newest_calibration()
+            log(f"calibration: {cal}")
+            calibration = Homography.load(cal)
+        for k in range(1, 10 ** 6):
+            if sim is not None:
+                if k > args.rounds:
+                    break
+                sim.set_turntable(np.deg2rad((0.0, 290.0, 97.0, 330.0)[(k - 1) % 4]), 0.0)
+            else:
+                answer = input(f"\n>>> Round {k}: turn the turntable by hand to a new angle and "
+                               f"leave it STOPPED (base and puzzle in view). Enter to measure, "
+                               f"q to finish: ").strip().lower()
+                if answer == "q":
+                    break
+            rounds.append(geometry_round(robot, sim, calibration, args, log, k))
+    log_geometry_summary(rounds, log)
+    return {"rounds": rounds}
+
+
+def newest_calibration() -> Path:
+    """The newest real calibration in data/calibration."""
+    files = sorted((p for p in CALIBRATION_DIR.glob("homography_*.json") if "_sim" not in p.name),
+                   key=lambda p: p.stat().st_mtime)
+    if not files:
+        raise SystemExit("no calibration: run 'lab_check.py calibrate' or pass --calibration")
+    return files[-1]
+
+
+def log_geometry_summary(rounds: list, log: Log) -> None:
+    """Measured minus model per quantity over all rounds and stops."""
+    diffs: dict = {}
+    for r in rounds:
+        for s in r.get("stops", []):
+            for key, value in s["measured_mm"].items():
+                diffs.setdefault(key, []).append(value - s["model_mm"][key])
+    log("\n=== summary: measured - model [mm] ===")
+    if not diffs:
+        log("  nothing measured")
+    for key, d in diffs.items():
+        log(f"  {key:10s} n {len(d)}: mean {np.mean(d):+.1f}, min {np.min(d):+.1f}, "
+            f"max {np.max(d):+.1f}")
+    log("  all within ~2 mm at every angle: the static geometry holds (look at perception "
+        "while spinning); a consistent or angle-dependent offset: the geometry model is off")
+
+
 CHECKS = {"dims": cmd_dims, "calibrate": cmd_calibrate, "timing": cmd_timing,
-          "turntable": cmd_turntable, "fov": cmd_fov, "waitpose": cmd_waitpose}
+          "turntable": cmd_turntable, "fov": cmd_fov, "waitpose": cmd_waitpose,
+          "geometry": cmd_geometry}
 
 
 def main() -> None:
@@ -906,6 +1194,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("check", choices=tuple(CHECKS))
+    ap.add_argument("--rounds", type=int, default=2, help="geometry --sim: turntable angles")
+    ap.add_argument("--seed", type=int, default=0, help="geometry --sim: the placement")
     ap.add_argument("--run", help="waitpose: the run_solver folder (or its name under "
                     "results/runs) whose waiting pose to check")
     ap.add_argument("--sim", action="store_true", help="against the standalone simulator")
