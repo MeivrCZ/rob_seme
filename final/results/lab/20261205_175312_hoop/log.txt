@@ -1,0 +1,36 @@
+lab check 'hoop' (REAL ROBOT); results in /home/dvorapro/Desktop/semestralka/rob_seme/final/results/lab/20261205_175312_hoop
+real robot at q_home
+calibration: /home/dvorapro/Desktop/semestralka/rob_seme/final/data/calibration/homography_20261205_175242.json
+
+=== spot 1: the ring centre at [492, -5, 131] mm (image 50%, 50%) ===
+  heading     0 deg (hoop points -45 deg in the world): camera - model (+1.0, -0.9) mm at (957, 604) px
+  heading    90 deg (hoop points +45 deg in the world): camera - model (-0.2, +0.4) mm at (963, 599) px
+    ring NOT seen
+  heading   270 deg (hoop points -135 deg in the world): camera - model (+1.2, -1.1) mm at (954, 605) px
+  heading     0 deg (hoop points -45 deg in the world): camera - model (+0.0, -0.7) mm at (958, 600) px
+  fit: the calibration here (+0.3, -0.8) mm; the ring +0.1 mm further OUT along the hoop than the model, +0.6 mm sideways (+: counterclockwise seen from above); residual 0.5 mm RMS
+  repeat of the first heading: 1.0 mm apart
+
+=== spot 2: the ring centre at [452, -94, 131] mm (image 30%, 35%) ===
+  heading     0 deg (hoop points +30 deg in the world): camera - model (+0.1, -0.3) mm at (574, 420) px
+  heading    90 deg (hoop points +120 deg in the world): camera - model (+0.5, -1.8) mm at (569, 423) px
+    ring NOT seen
+  heading   270 deg (hoop points -60 deg in the world): camera - model (-0.3, -1.2) mm at (572, 419) px
+  heading     0 deg (hoop points +30 deg in the world): camera - model (-0.0, -0.5) mm at (575, 420) px
+  fit: the calibration here (+0.2, -1.0) mm; the ring -0.1 mm further OUT along the hoop than the model, +0.2 mm sideways (+: counterclockwise seen from above); residual 0.4 mm RMS
+  repeat of the first heading: 0.2 mm apart
+
+=== spot 3: the ring centre at [532, 84, 131] mm (image 70%, 65%) ===
+not every heading reachable here: 0: ok, 90: ok, 180: NO, 270: ok, 0: ok
+  heading     0 deg (hoop points +30 deg in the world): camera - model (+0.4, +0.5) mm at (1348, 782) px
+  heading    90 deg (hoop points +120 deg in the world): camera - model (+1.1, -0.1) mm at (1343, 785) px
+  heading   270 deg (hoop points -60 deg in the world): camera - model (+2.0, +0.2) mm at (1345, 789) px
+  heading     0 deg (hoop points +30 deg in the world): camera - model (+0.3, +0.7) mm at (1345, 781) px
+  fit: the calibration here (+1.2, +0.1) mm; the ring -0.2 mm further OUT along the hoop than the model, +0.7 mm sideways (+: counterclockwise seen from above); residual 0.3 mm RMS
+  repeat of the first heading: 0.2 mm apart
+
+=== summary ===
+  spot [492, -5, 131] mm: ring out +0.1, side +0.6; calibration (+0.3, -0.8) mm; residual 0.5
+  spot [452, -94, 131] mm: ring out -0.1, side +0.2; calibration (+0.2, -1.0) mm; residual 0.4
+  spot [532, 84, 131] mm: ring out -0.2, side +0.7; calibration (+1.2, +0.1) mm; residual 0.3
+  the same ring offset at every spot: the hoop model (HOOP_MOUNT) is off by it; near zero: the hoop is as modelled and what remains is the calibration
