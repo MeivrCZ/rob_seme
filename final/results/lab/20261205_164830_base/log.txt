@@ -1,0 +1,7 @@
+lab check 'base' (REAL ROBOT); results in /home/dvorapro/Desktop/semestralka/rob_seme/final/results/lab/20261205_164830_base
+real robot at q_home
+calibration: /home/dvorapro/Desktop/semestralka/rob_seme/final/data/calibration/homography_20261205_143933.json
+
+=== round 1 ===
+base from 5 images: (544.8, -213.1) mm, yaw +129.18 deg (markers [1, 1, 1, 1, 1], ids [2]; spread 0.3 mm)
+route: q_home, 10 cm above, the ring flat over the base centre; least soft clearance 10.9 mm

@@ -1,0 +1,1 @@
+lab check 'base' (REAL ROBOT); results in /home/dvorapro/Desktop/semestralka/rob_seme/final/results/lab/20261205_170240_base
