@@ -31,6 +31,9 @@ period, the motion profile, the delays, blending and the camera timing):
                            ring flat 30 mm over the base centre the camera sees; measure
                            the ring's edge to the base's four edges and its height (with
                            one marker covered, then the other: the per-marker offsets)
+    offset      MOVES      base checks at several base angles (puzzle removed, both
+                           markers): is the horizontal offset a fixed one, in the world
+                           or the base's frame, and its fit (plus the heights)
     hoop        MOVES      the ring's centre on the flange: the ring flat at a spot (work
                            area EMPTY), the hoop pointing four ways; the camera's ring
                            centre against the model's -> the hoop's offset in its plane
@@ -48,6 +51,7 @@ simulator, to try the script first):
     uv run final/lab/lab_check.py geometry [--calibration FILE] [--sim]
     uv run final/lab/lab_check.py base [--calibration FILE] [--sim]
     uv run final/lab/lab_check.py hoop [--calibration FILE] [--rounds 3] [--sim]
+    uv run final/lab/lab_check.py offset [--fitted] [--calibration FILE] [--sim]
 
 Safety (real robot): the script NEVER homes (homing is not collision checked): home
 the robot by hand first and leave it in q_home; the script refuses to start
@@ -136,7 +140,7 @@ def connect(args, log: Log):
     if args.sim:
         from simulation.sim_process import SimProcess
         # base: the simulator cannot take the puzzle off, so its hard collisions are off
-        no_puzzle = getattr(args, "check", None) == "base"
+        no_puzzle = getattr(args, "check", None) in ("base", "offset")
         sim = SimProcess(port=args.port, **({"collisions": False} if no_puzzle else {}))
         robot = sim.robot
         if no_puzzle:
@@ -1634,9 +1638,182 @@ def cmd_base(args, log: Log) -> dict:
     return {"rounds": rounds}
 
 
+# --- offset: is the base check's horizontal offset fittable, and in which frame? ---
+# Base-check rounds (the puzzle removed, both markers visible) with the base turned to
+# clearly different angles: the offset of the real base centre from the camera's,
+# per round in the world (robot x, y) and in the base's own frame. Three fits:
+#   world  the same world vector in every round (calibration, the robot's frame)
+#   base   the same vector in the base's frame, turning with it (markers vs plate,
+#          the puzzle on the base)
+#   both   one of each (needs the angles spread)
+# Fittable: the best fit leaves at most OFFSET_FIT_RMS, the angles cover the circle
+# well enough to tell world from base (no gap between them over OFFSET_MAX_GAP), and the
+# other fit is clearly worse. The heights ("lower") are collected too (the table fit).
+OFFSET_FIT_RMS = 2.5  # mm, the fit's residual allowed (ruler ~1 mm + camera ~1 mm)
+OFFSET_MAX_GAP = 150.0  # deg, the largest gap between the base angles allowed
+OFFSET_MIN_ROUNDS = 4
+OFFSET_SIM_ANGLES = (0.0, 90.0, 180.0, 270.0)
+
+
+def round_offset(row: dict) -> tuple[np.ndarray, np.ndarray] | None:
+    """A base round's offset (real base centre - camera's) [mm] as a world vector, and
+    the base's rotation (2x2, base frame -> world); None without both pairs of gaps."""
+    off = row.get("offset_mm") or {}
+    if "far" not in off or "left" not in off:
+        return None
+    xy = np.asarray(row["base_xy_mm"], float) / 1000
+    out = xy / np.linalg.norm(xy)
+    left = np.array([out[1], -out[0]])  # left in the camera image (the robot at the top)
+    world = off["far"] * out + off["left"] * left
+    B = static_model(xy, np.deg2rad(row["base_yaw_deg"])).base_T(0.0)
+    return world, B[:2, :2]
+
+
+def largest_angle_gap(angles_deg: list[float]) -> float:
+    """The largest gap [deg] between the angles around the circle (360 for one)."""
+    a = np.sort(np.mod(angles_deg, 360.0))
+    if len(a) < 2:
+        return 360.0
+    return float(np.max(np.diff(np.append(a, a[0] + 360.0))))
+
+
+def fit_offsets(rounds: list[tuple[np.ndarray, np.ndarray]]) -> dict:
+    """The three fits (world, base, both) of the rounds' offsets [mm]: the fitted
+    vectors and the residual RMS of each."""
+    W = np.array([w for w, _ in rounds])
+    Rs = [R for _, R in rounds]
+    out = {}
+    c = W.mean(axis=0)
+    out["world"] = {"world_mm": c.tolist(),
+                    "rms_mm": float(np.sqrt(np.mean(np.sum((W - c) ** 2, axis=1))))}
+    b = np.mean([R.T @ w for w, R in rounds], axis=0)
+    res = np.array([w - R @ b for w, R in rounds])
+    out["base"] = {"base_mm": b.tolist(), "rms_mm": float(np.sqrt(np.mean(np.sum(res ** 2, axis=1))))}
+    if len(rounds) >= 3:
+        A = np.vstack([np.hstack([np.eye(2), R]) for R in Rs])
+        p, *_ = np.linalg.lstsq(A, W.ravel(), rcond=None)
+        res = A @ p - W.ravel()
+        out["both"] = {"world_mm": p[:2].tolist(), "base_mm": p[2:].tolist(),
+                       "rms_mm": float(np.sqrt(np.mean(res.reshape(-1, 2) ** 2) * 2))}
+    return out
+
+
+def offset_verdict(fits: dict, gap_deg: float, n: int) -> tuple[str, str]:
+    """(verdict, explanation): 'none', 'world', 'base', 'both', 'more data' or 'not
+    fittable'."""
+    if n < OFFSET_MIN_ROUNDS or gap_deg > OFFSET_MAX_GAP:
+        why = []
+        if n < OFFSET_MIN_ROUNDS:
+            why.append(f"{n} rounds (at least {OFFSET_MIN_ROUNDS})")
+        if gap_deg > OFFSET_MAX_GAP:
+            why.append(f"the base angles leave a {gap_deg:.0f} deg gap (at most "
+                       f"{OFFSET_MAX_GAP:.0f}): turn it to the missing side")
+        return "more data", "; ".join(why)
+    w, b = fits["world"]["rms_mm"], fits["base"]["rms_mm"]
+    both = fits.get("both", {}).get("rms_mm", np.inf)
+    best = min(w, b)
+    size = float(np.linalg.norm(fits["world"]["world_mm"]))
+    if w <= OFFSET_FIT_RMS and size <= OFFSET_FIT_RMS:
+        return "none", (f"no offset to fit: the rounds agree within {w:.1f} mm RMS around "
+                        f"{size:.1f} mm")
+    if best <= OFFSET_FIT_RMS and max(w, b) > 2 * best:
+        kind = "world" if w < b else "base"
+        return kind, (f"a constant offset in the {kind} frame fits ({best:.1f} mm RMS; the "
+                      f"other frame {max(w, b):.1f} mm)")
+    if both <= OFFSET_FIT_RMS:
+        return "both", (f"a world and a base-frame part together fit ({both:.1f} mm RMS; "
+                        f"world alone {w:.1f}, base alone {b:.1f})")
+    return "not fittable", (f"no constant offset fits (world {w:.1f}, base {b:.1f}, both "
+                            f"{both:.1f} mm RMS; at most {OFFSET_FIT_RMS} allowed): the error "
+                            f"changes with the place, not a fixed offset")
+
+
+def cmd_offset(args, log: Log) -> dict:
+    """Base-check rounds at several base angles; decides whether the horizontal offset
+    is a fixed one, in which frame, and fits it (see above)."""
+    from common.cell import TABLE_Z
+    from perception.homography import Homography
+    rows = []
+    log(f"TABLE_Z {1000 * TABLE_Z:.1f} mm ({'--fitted' if args.fitted else 'not fitted'})")
+    with connected(args, log) as (robot, sim):
+        if sim is not None:
+            from common.cell import WORK_AREA_XY
+            from common.placement import TaskScene
+            placement = TaskScene().random_placement(np.random.default_rng(args.seed),
+                                                     WORK_AREA_XY)
+            sim.set_placement(placement)
+            sim.placement = placement
+            calibration = simulated_calibration()
+        else:
+            cal = args.calibration or newest_calibration()
+            log(f"calibration: {cal}")
+            calibration = Homography.load(cal)
+        for k in range(1, 10 ** 6):
+            yaws = [r["base_yaw_deg"] for r in rows if round_offset(r) is not None]
+            if sim is not None:
+                if k > max(args.rounds, OFFSET_MIN_ROUNDS):
+                    break
+                sim.set_turntable(np.deg2rad(OFFSET_SIM_ANGLES[(k - 1) % 4]), 0.0)
+            else:
+                hint = ("leave the turntable where it is for now" if not yaws else
+                        f"turn the TURNTABLE (not the base on it) about 90 deg further; "
+                        f"angles so far {[round(y) for y in yaws]}, largest gap "
+                        f"{largest_angle_gap(yaws):.0f} deg")
+                answer = input(
+                    f"\n>>> Round {k}: the PUZZLE REMOVED, BOTH markers visible, the turntable "
+                    f"STOPPED; {hint}. Enter to measure, q to finish: ").strip().lower()
+                if answer == "q":
+                    break
+            row = base_round(robot, sim, calibration, args, log, k)
+            rows.append(row)
+            if len(row.get("marker_ids", [])) < 2:
+                log("  only one marker was visible: this round still counts, but both are better "
+                    "(the per-marker offsets stay out of it)")
+            pair = round_offset(row)
+            if pair is not None:
+                w, R = pair
+                b = R.T @ w
+                row["offset_world_mm"], row["offset_base_mm"] = w.tolist(), b.tolist()
+                log(f"  offset: world ({w[0]:+.1f}, {w[1]:+.1f}) mm, base frame ({b[0]:+.1f}, "
+                    f"{b[1]:+.1f}) mm")
+    pairs = [(r, round_offset(r)) for r in rows]
+    pairs = [(r, p) for r, p in pairs if p is not None]
+    log("\n=== offset: is it fittable? ===")
+    result: dict = {"rounds": rows, "table_z_mm": 1000 * TABLE_Z, "fitted": bool(args.fitted)}
+    for r, (w, R) in pairs:
+        b = R.T @ w
+        log(f"  yaw {r['base_yaw_deg']:+6.0f} deg at ({r['base_xy_mm'][0]:.0f}, "
+            f"{r['base_xy_mm'][1]:.0f}) mm, markers {r['marker_ids']}: world ({w[0]:+5.1f}, "
+            f"{w[1]:+5.1f}), base ({b[0]:+5.1f}, {b[1]:+5.1f}) mm")
+    if pairs:
+        fits = fit_offsets([p for _, p in pairs])
+        gap = largest_angle_gap([r["base_yaw_deg"] for r, _ in pairs])
+        verdict, why = offset_verdict(fits, gap, len(pairs))
+        log(f"  world fit: ({fits['world']['world_mm'][0]:+.1f}, {fits['world']['world_mm'][1]:+.1f})"
+            f" mm, residual {fits['world']['rms_mm']:.1f} mm RMS")
+        log(f"  base fit:  ({fits['base']['base_mm'][0]:+.1f}, {fits['base']['base_mm'][1]:+.1f})"
+            f" mm in the base frame, residual {fits['base']['rms_mm']:.1f} mm RMS")
+        if "both" in fits:
+            f = fits["both"]
+            log(f"  both:      world ({f['world_mm'][0]:+.1f}, {f['world_mm'][1]:+.1f}) + base "
+                f"({f['base_mm'][0]:+.1f}, {f['base_mm'][1]:+.1f}) mm, residual {f['rms_mm']:.1f}"
+                f" mm RMS")
+        log(f"  angles cover the circle with a largest gap of {gap:.0f} deg")
+        log(f"VERDICT: {verdict}: {why}")
+        result.update(fits=fits, largest_gap_deg=gap, verdict=verdict, why=why)
+    lower = [r["offset_mm"]["lower"] for r in rows if "lower" in (r.get("offset_mm") or {})]
+    if lower:
+        log(f"heights: the ring {-np.mean(lower):.1f} mm closer to the base than the model "
+            f"(spread {np.ptp(lower):.1f} mm, {len(lower)} rounds) with TABLE_Z "
+            f"{1000 * TABLE_Z:.1f} mm: the table fit would move by {-np.mean(lower):+.1f} mm")
+        result["height_mm"] = {"mean_closer": float(-np.mean(lower)), "spread": float(np.ptp(lower))}
+    return result
+
+
 CHECKS = {"dims": cmd_dims, "calibrate": cmd_calibrate, "timing": cmd_timing,
           "turntable": cmd_turntable, "fov": cmd_fov, "waitpose": cmd_waitpose,
-          "geometry": cmd_geometry, "base": cmd_base, "hoop": cmd_hoop}
+          "geometry": cmd_geometry, "base": cmd_base, "hoop": cmd_hoop,
+          "offset": cmd_offset}
 
 
 def main() -> None:
