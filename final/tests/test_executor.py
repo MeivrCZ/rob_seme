@@ -11,7 +11,7 @@ from simulation import crs93_sim as simulation
 from ctu_crs import CRS93
 from common.placement import Placement
 from common.contracts import (OMEGA, ModelTracker, Plan, PlanStep, TurntableModel,
-                              example_plan)
+                              example_model, example_plan)
 from execution.executor import Executor
 from execution.timing import RobotTiming
 
@@ -146,3 +146,40 @@ def test_large_phase_error_aborts():
         assert len(result.steps) <= 2  # the error reaches 12 deg at step 0, 24 at step 1
     finally:
         sim.viewer.server.stop()
+
+
+class _FakeCamera:
+    """A camera tracker stand-in: a fixed estimate, a stop flag."""
+
+    def __init__(self, est):
+        self.est, self.stopped = est, False
+
+    def estimate(self):
+        return self.est
+
+    def __exit__(self, *exc):
+        self.stopped = True
+
+
+def test_frozen_tracker_keeps_the_uncertainty():
+    """After the freeze: the model's rotation from the camera's last angle, and an sd
+    that starts at the camera's and grows with the fitted speed's sd (so the
+    executor's MAX_PHASE_SD abort still applies during the traversal)."""
+    from common.contracts import PhaseEstimate
+    from execution.execute_attempt import FreezingTracker
+    from execution.executor import MAX_PHASE_SD
+    model = example_model(direction=-1)
+    sd0, speed_sd = np.deg2rad(0.4), np.deg2rad(0.05)
+    camera = _FakeCamera(PhaseEstimate(t=100.0, theta=1.0, omega=-model.omega,
+                                       covariance=np.diag([sd0**2, np.deg2rad(0.8)**2])))
+    tracker = FreezingTracker(camera, model, speed_sd)
+    tracker.freeze()
+    assert camera.stopped
+    theta, sd = tracker.estimate().predict(110.0)
+    assert theta == pytest.approx(1.0 - model.omega * 10.0)
+    assert sd == pytest.approx(np.hypot(sd0, speed_sd * 10.0))
+    assert sd < MAX_PHASE_SD  # a normal traversal: no abort
+    # a poor speed fit (or a stale anchor) does reach the abort
+    bad = FreezingTracker(_FakeCamera(camera.est), model, np.deg2rad(0.5))
+    bad.freeze()
+    assert bad.estimate().predict(110.0)[1] > MAX_PHASE_SD

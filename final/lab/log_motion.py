@@ -52,6 +52,9 @@ TESTS = {
     "j6_90_speed050": (0.5, [[0, 0, 0, 0, 0, 90]]),
     "j1_queued_15_15": (0.5, [[15, 0, 0, 0, 0, 0], [30, 0, 0, 0, 0, 0]]),
     "j1_30_j4_60_coord": (0.5, [[30, 0, 0, 60, 0, 0]]),
+    # joint 4 just limits but has the longer ramp: on the timing model's shared
+    # profile joint 1 runs 31.0 deg/s, 4 % above its own 29.7 (analyze_motion compares)
+    "j1_30_j4_57_shared": (0.5, [[30, 0, 0, 57, 0, 0]]),
     "j1_j4_corner": (0.5, [[20, 0, 0, 0, 0, 0], [20, 0, 0, 40, 0, 0]]),
     "j1_reverse": (0.5, [[20, 0, 0, 0, 0, 0], [5, 0, 0, 0, 0, 0]]),
     "j1_vias_10x3": (0.5, [[3 * (i + 1), 0, 0, 0, 0, 0] for i in range(10)]),

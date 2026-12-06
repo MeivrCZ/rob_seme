@@ -398,6 +398,9 @@ class Plan:
         steps: The checkpoints in order.
         approach: Configurations from q_home to q_start (collision-free path).
         min_margin: Worst margin of the whole plan.
+        speed_sd: Sd of the fitted turntable speed the margins assume [rad/s]
+            (planning.uncertainty.Margins.sd_omega); the frozen tracker's speed
+            uncertainty in phase 3. None without a perception (zero is then used).
     """
 
     feasible: bool
@@ -409,6 +412,7 @@ class Plan:
     steps: list[PlanStep] = field(default_factory=list)
     approach: list[np.ndarray] = field(default_factory=list)
     min_margin: float = 0.0
+    speed_sd: float | None = None
 
 
 # --- Fakes ---

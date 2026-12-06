@@ -304,7 +304,8 @@ def plan_attempt(kin, perception: PerceptionResult, calibration_sd: float, speed
     # The executor moves through the approach's pre-entry pose(s) to the plan's start and
     # sends the traversal steps (the first step is the start pose itself).
     plan = replace(result.plan, steps=result.plan.steps[1:],
-                   approach=[np.asarray(q) for q in approach[1:-1]])
+                   approach=[np.asarray(q) for q in approach[1:-1]],
+                   speed_sd=margins.sd_omega if margins is not None else None)
     # a fine path for judging the ring's motion
     return PlanningResult(plan, wire_path(4, result.entry), prediction)
 

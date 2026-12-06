@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -21,7 +21,8 @@ import numpy as np
 from common import paths
 from common.attempt import (EXEC_OVERHEAD, RUN_LIMIT, STALE_EXTRA_TURNS, STALE_LIMIT,
                             TIME_MARGIN, TRACKER_LOST_AFTER)
-from common.contracts import ModelTracker, Plan, Prediction, PuzzlePath, TurntableModel
+from common.contracts import (ModelTracker, PhaseEstimate, Plan, Prediction, PuzzlePath,
+                              TurntableModel)
 from common.runlog import Log, PhaseFailed
 from execution.executor import LEAD, ExecutionResult, Executor
 from execution.timing import RobotTiming
@@ -61,7 +62,12 @@ class FreezingTracker:
     """The camera tracker until the traversal starts, then the fitted model re-anchored.
 
     After the freeze the fitted model is re-anchored on the tracker's last angle: over a
-    few seconds of traversal the model alone is accurate enough.
+    few seconds of traversal the model alone is accurate enough. Its uncertainty is
+    kept: the camera's angle sd at the freeze, growing with the fitted speed's sd (the
+    one the planner's margins assume), so the executor's MAX_PHASE_SD abort still
+    applies during the traversal (it fires on a stale or uncertain anchor or a poor
+    speed fit). The camera tracker's own speed sd is not used: it is a placeholder
+    (0.8 deg/s) that would pass 3 deg a few seconds into every traversal.
 
     freeze() stops the camera: nothing needs images during the traversal, so the
     robot's commands do not compete with camera grabs (on the simulator they share one
@@ -72,25 +78,32 @@ class FreezingTracker:
     Attributes:
         camera: The CameraPhaseTracker.
         model: The fitted turntable model.
+        speed_sd: Sd of the fitted speed [rad/s] after the freeze.
     """
 
-    def __init__(self, camera, model: TurntableModel) -> None:
+    def __init__(self, camera, model: TurntableModel, speed_sd: float = 0.0) -> None:
         """Wrap the camera tracker; the fitted model takes over at the freeze."""
-        self.camera, self.model = camera, model
-        self._frozen: ModelTracker | None = None
+        self.camera, self.model, self.speed_sd = camera, model, speed_sd
+        self._frozen: PhaseEstimate | None = None
 
-    def estimate(self):
-        """Return the camera's estimate, or the frozen model's after the freeze."""
-        return self._frozen.estimate() if self._frozen is not None else self.camera.estimate()
+    def estimate(self) -> PhaseEstimate:
+        """Return the camera's estimate, or after the freeze the frozen anchor.
 
-    def freeze(self):
+        The frozen anchor predicts the fitted model's rotation from the camera's last
+        angle (PhaseEstimate.predict), with its uncertainty growing from there.
+        """
+        return self._frozen if self._frozen is not None else self.camera.estimate()
+
+    def freeze(self) -> PhaseEstimate:
         """Switch to the model and stop the camera.
 
         Returns:
             The camera's last estimate (PhaseEstimate), the model's new anchor.
         """
         est = self.camera.estimate()
-        self._frozen = ModelTracker(replace(self.model, theta_ref=est.theta, t_ref=est.t))
+        self._frozen = PhaseEstimate(
+            t=est.t, theta=est.theta, omega=self.model.direction * self.model.omega,
+            covariance=np.diag([est.covariance[0, 0], self.speed_sd ** 2]))
         self.camera.__exit__(None, None, None)  # stops the camera thread
         return est
 
@@ -176,8 +189,10 @@ class FreezingExecutor(Executor):
         t_go = self._wait_for_fresh_angle(t_go)
         if isinstance(self.tracker, FreezingTracker):
             est = self.tracker.freeze()
+            sd0 = np.rad2deg(np.sqrt(est.covariance[0, 0]))
             self.log(f"camera tracker stopped for the traversal: the fitted model from its "
-                     f"last angle ({self.clock() - est.t:.2f} s old)")
+                     f"last angle ({self.clock() - est.t:.2f} s old, sd {sd0:.2f} deg, speed "
+                     f"sd {np.rad2deg(self.tracker.speed_sd):.3f} deg/s)")
         t_go = self.next_start_time(self.clock() + 0.5 * LEAD)  # from the frozen model
         self._sleep_until(t_go - self.compute_budget)  # step 0 is solved before t_go
         return t_go
@@ -257,7 +272,7 @@ class TrackerSet:
 
 
 def make_tracker(robot, model: TurntableModel, tracker_kind: str, calibration, camera,
-                 log: Log, record: dict) -> TrackerSet:
+                 log: Log, record: dict, speed_sd: float = 0.0) -> TrackerSet:
     """Set up phase 3's tracker: the camera tracker or the fitted model alone.
 
     The camera tracker is waited for until ready, watched for lost markers and frozen
@@ -271,6 +286,7 @@ def make_tracker(robot, model: TurntableModel, tracker_kind: str, calibration, c
         camera: A camera tracker already running, or None to start one here.
         log: The run's log.
         record: The phase's record (the camera's wait is recorded).
+        speed_sd: Sd of the fitted speed [rad/s] for the frozen tracker.
 
     Returns:
         The trackers.
@@ -293,7 +309,7 @@ def make_tracker(robot, model: TurntableModel, tracker_kind: str, calibration, c
     log(f"  camera tracker ready (waited {time.monotonic() - t_wait:.2f} s for it here)")
     watch_stop = threading.Event()
     threading.Thread(target=watch_tracker, args=(camera, watch_stop, log), daemon=True).start()
-    return TrackerSet(FreezingTracker(camera, model), camera, watch_stop)
+    return TrackerSet(FreezingTracker(camera, model, speed_sd), camera, watch_stop)
 
 
 def execute_attempt(robot, model: TurntableModel, plan: Plan, path: PuzzlePath, log: Log,
@@ -332,7 +348,8 @@ def execute_attempt(robot, model: TurntableModel, plan: Plan, path: PuzzlePath, 
     if truth is not None:
         from simulation.diagnostics import ExecutionProbe
         probe = ExecutionProbe(robot, model, truth)
-    trackers = make_tracker(robot, model, tracker_kind, calibration, camera, log, record)
+    trackers = make_tracker(robot, model, tracker_kind, calibration, camera, log, record,
+                            plan.speed_sd or 0.0)
     if probe is not None:
         probe.watch(trackers.camera if trackers.camera is not None else trackers.tracker)
     executor = FreezingExecutor(robot, model, plan, trackers.tracker,

@@ -132,7 +132,7 @@ def delays(logs: dict[str, np.ndarray]) -> dict:
 
 # Joints (0-based) moving in each test of log_motion.TESTS.
 JOINTS = {"j1_30_speed025": [0], "j1_30_speed050": [0], "j6_90_speed050": [5],
-          "j1_queued_15_15": [0], "j1_30_j4_60_coord": [0, 3],
+          "j1_queued_15_15": [0], "j1_30_j4_60_coord": [0, 3], "j1_30_j4_57_shared": [0, 3],
           "j1_j4_corner": [0, 3], "j1_reverse": [0], "j1_vias_10x3": [0],
           "j1_j4_arc_vias": [0, 3]}
 
@@ -147,7 +147,7 @@ def report(logs: dict[str, np.ndarray], title: str) -> None:
     print(f"=== {title}")
     print("profile fits (first move of each moving joint):")
     for name in ("j1_30_speed025", "j1_30_speed050", "j6_90_speed050",
-                 "j1_30_j4_60_coord"):
+                 "j1_30_j4_60_coord", "j1_30_j4_57_shared"):
         if name in logs:
             for j in JOINTS[name]:
                 f = fit_first_move(logs[name], j)
@@ -159,9 +159,32 @@ def report(logs: dict[str, np.ndarray], title: str) -> None:
         leg = out_leg(log, JOINTS[name])
         print(f"  {name:18s} {leg['duration_s']:.2f} s, lowest speed at the vias "
               f"{leg['min_via_speed_deg_s']:5.1f} deg/s")
+    shared_profile_check(logs)
     d = delays(logs)
     print(f"delays: get_q {1000 * d['get_q_s']:.0f} ms, loop {1000 * d['loop_s']:.0f} ms"
           f" -> in_motion {1000 * d['in_motion_s']:.0f} ms")
+
+
+def shared_profile_check(logs: dict[str, np.ndarray]) -> None:
+    """Print whether a coordinated move pushes a joint above its own speed (test j1_30_j4_57_shared).
+
+    The timing model (execution.timing.RobotTiming.profile) runs every joint on the
+    limiting joint's profile (its duration and ramp): in this test joint 4 limits with
+    a ramp longer than joint 1's, so joint 1 would run about 4 % above its own top
+    speed. A controller that caps each joint keeps joint 1 at its solo speed (test
+    j1_30_speed050). Fitted speeds are compared with each other, not with the
+    nominal limit, so the fit's own bias cancels.
+
+    Args:
+        logs: Logs by test name.
+    """
+    if "j1_30_j4_57_shared" not in logs or "j1_30_speed050" not in logs:
+        return
+    solo = fit_first_move(logs["j1_30_speed050"], 0)["speed_deg_s"]
+    shared = fit_first_move(logs["j1_30_j4_57_shared"], 0)["speed_deg_s"]
+    print(f"shared profile: j1 {shared:.1f} deg/s in the coordinated move vs {solo:.1f} "
+          f"alone ({100 * (shared / solo - 1):+.1f} %; the timing model predicts +4 %, "
+          f"a per-joint cap 0 %)")
 
 
 def run_in_sim(names: list[str]) -> dict[str, np.ndarray]:
