@@ -1,28 +1,40 @@
-"""The whole lab check session (docs/LAB_CHECK_GUIDE.md) in one run, recorded.
+"""The whole lab check session in one run, recorded and judged.
 
-Runs the checks of lab/lab_check.py in the guide's order, then the solver's dry
-run (run_solver.py --real --stop-after 2) and the measurement of phase 3's time before
-its wait (run_solver.py --real --stop-before-traversal, a few times: EXEC_OVERHEAD),
-each as its own process with the
-terminal attached, so every motion still asks the operator for Enter. Between the
-checks it says what to set up, asks whether to run, skip or quit, collects what
-only a person can give (the caliper values, what was seen by eye, notes), judges
-each result against the guide's pass limits, and keeps a report up to date:
+Lab tools. The session follows the lab check guide (the team's notes
+Prokop/docs/LAB_CHECK_GUIDE.md in the repository), one step after the other:
 
-    final/results/lab/session_<time>/report.md     results, deviations, notes
-    final/results/lab/session_<time>/session.json  everything, for --resume
+    1 dims       lab_check.py dims, then the caliper values asked and judged (+-1 mm)
+    2 calibrate  lab_check.py calibrate (MOVES): the camera calibration
+    3 timing     lab_check.py timing (MOVES): predicted vs real arrivals
+    4 turntable  lab_check.py turntable: the orbit fit and the camera tracker
+    5 fov        lab_check.py fov: where the camera sees the base
+    6 dryrun     run_solver.py --real --stop-after 2: perception and planning only
+    7 overhead   run_solver.py --real --stop-before-traversal, a few times (MOVES):
+                 phase 3's time before its wait against EXEC_OVERHEAD
+
+Each runs as its own process with the terminal attached, so every motion still asks
+the operator for Enter. Between the steps the script says what to set up, asks
+whether to run, skip or quit, collects what only a person can give (the caliper
+values, what was seen by eye, notes), judges each result against the guide's pass
+limits (the verdict_* functions) and keeps a report up to date:
+
+    final/results/lab/session_<time>[_sim]/report.md     results, deviations, notes
+    final/results/lab/session_<time>[_sim]/session.json  everything, for --resume
+    final/data/measured_dims.json                         the caliper values, kept across sessions
 
 The checks' own folders (log.txt, summary.json, images) stay where lab_check.py
 and run_solver.py put them; the report links them. Nothing in the solver is
 changed and nothing is committed.
 
-Usage, from the repo root on the station PC:
+Usage:
+    From the repo root on the station PC::
 
-    git pull && uv sync
-    uv run final/lab/lab_session.py              # the whole session
-    uv run final/lab/lab_session.py --resume     # go on with the latest session
-    uv run final/lab/lab_session.py --only 4 5   # only some steps
-    uv run final/lab/lab_session.py --sim        # the same against the simulator
+        git pull && uv sync
+        uv run final/lab/lab_session.py              # the whole session
+        uv run final/lab/lab_session.py --resume     # go on with the latest session
+        uv run final/lab/lab_session.py --only 4 5   # only some steps
+        uv run final/lab/lab_session.py --sim        # the same against the simulator
+        uv run final/lab/lab_session.py --calibration FILE --track 30   # steps 4-7 with FILE
 
 Before the motion steps the robot must stand in q_home, homed BY HAND by Prokop
 (the checks refuse otherwise; this script never homes). Keep a hand on the e-stop.
@@ -46,7 +58,7 @@ if __package__ in (None, ""):  # run as a file: final/ on the import path (its p
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import paths  # noqa: E402
 from common.contracts import SPIN_PERIOD  # noqa: E402
-REPO = paths.ROOT
+REPO = paths.ROOT  # the children run from final/
 LAB_CHECK = paths.ROOT / "lab" / "lab_check.py"
 RUN_SOLVER = paths.ROOT / "run_solver.py"
 LAB_OUT = paths.LAB_RESULTS
@@ -56,13 +68,20 @@ CALIBRATION_DIR = paths.CALIBRATION_DIR
 # (Enter keeps it, '-' clears it), so skipping an item or the step never erases one.
 MEASURED_DIMS = paths.MEASURED_DIMS
 
-DIMS_TOLERANCE_MM = 1.0
-RUN_LIMIT_S = 120.0
+DIMS_TOLERANCE_MM = 1.0  # [mm] a measured dimension passes within this of the model's (the margins assume it)
+RUN_LIMIT_S = 120.0  # [s] the task's time limit, from the program start
 
 
 @dataclass(frozen=True)
 class Step:
-    """A step of the session: the check, its title, whether it moves the robot, the set-up."""
+    """A step of the session.
+
+    Attributes:
+        check: The check's name (lab_check.py's subcommand, or dryrun / overhead).
+        title: What it checks, for the banner and the report.
+        moves: Whether it moves the robot.
+        setup: What the operator sets up before it.
+    """
     check: str
     title: str
     moves: bool
@@ -95,14 +114,21 @@ STEPS = {
             "along the approach to q_home (it never enters the puzzle). Set-up as in step 4 "
             "(turntable spinning, base and puzzle on it), robot in q_home. Someone at the e-stop."),
 }
-MOTION_STEPS = {2, 3, 7}
 OVERHEAD_RUNS = 3  # step 7's default number of runs
 
 
 # --- terminal helpers ---
 
 def ask(prompt: str, default: str = "") -> str:
-    """Asks for a line; blank or end of input gives @default."""
+    """Ask for a line; blank or end of input gives @default.
+
+    Args:
+        prompt: The question.
+        default: The answer for blank or end of input.
+
+    Returns:
+        The stripped answer.
+    """
     try:
         return input(prompt).strip() or default
     except EOFError:
@@ -110,7 +136,7 @@ def ask(prompt: str, default: str = "") -> str:
 
 
 def ask_float(prompt: str) -> float | None:
-    """Asks for a number (a decimal comma is fine) until one is given; blank gives None."""
+    """Ask for a number [mm] (a decimal comma is fine) until one is given; blank gives None."""
     while True:
         text = ask(prompt)
         if not text:
@@ -122,7 +148,11 @@ def ask_float(prompt: str) -> float | None:
 
 
 def load_measured_dims() -> dict:
-    """{what: {"mm": value, "date": ..., "session": ...}}, the last measured values."""
+    """Load the last measured dimensions.
+
+    Returns:
+        {what: {"mm": value, "date": ..., "session": ...}}; {} if none.
+    """
     try:
         return json.loads(MEASURED_DIMS.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -130,7 +160,13 @@ def load_measured_dims() -> dict:
 
 
 def save_measured_dims(values: dict, session: Path, cleared: set = frozenset()) -> None:
-    """Stores the measured (not None) values over the earlier ones; removes the cleared."""
+    """Store the measured dimensions over the earlier ones and remove the cleared ones.
+
+    Args:
+        values: what -> the value [mm]; None values are not stored (the old one stays).
+        session: The session's folder (its name is recorded with each value).
+        cleared: The dimensions to remove.
+    """
     data = load_measured_dims()
     for what in cleared:
         data.pop(what, None)
@@ -143,23 +179,31 @@ def save_measured_dims(values: dict, session: Path, cleared: set = frozenset()) 
 
 
 def banner(text: str) -> None:
-    """Prints @text between two lines of '='."""
+    """Print @text between two lines of '='."""
     print("\n" + "=" * 78 + f"\n{text}\n" + "=" * 78, flush=True)
 
 
 # --- running the checks ---
 
 def run_child(cmd: list[str]) -> tuple[int, str]:
-    """Runs a child with the terminal (stdin/stdout) attached; stderr is shown live and
-    kept (the checks report their refusals there). Ctrl+C goes to the child (fov ends
-    that way); this script waits for it to finish."""
+    """Run a child process with the terminal (stdin/stdout) attached.
+
+    Its stderr is shown live and kept (the checks report their refusals there).
+    Ctrl+C goes to the child (fov ends that way); this script waits for it to finish.
+
+    Args:
+        cmd: The command line.
+
+    Returns:
+        (exit code, the child's stderr).
+    """
     print(f"$ {' '.join(cmd)}\n", flush=True)
     proc = subprocess.Popen(cmd, cwd=REPO, stderr=subprocess.PIPE, text=True,
                             encoding="utf-8", errors="replace")
     err_lines: list[str] = []
 
     def pump():
-        """Copies the child's stderr to ours, keeping the lines."""
+        """Copy the child's stderr to ours, keeping the lines."""
         for line in proc.stderr:
             sys.stderr.write(line)
             sys.stderr.flush()
@@ -177,13 +221,22 @@ def run_child(cmd: list[str]) -> tuple[int, str]:
 
 
 def newest_folder(parent: Path, pattern: str, since: float) -> Path | None:
-    """The newest folder in @parent matching @pattern made since @since (time.time)."""
+    """Find the newest folder in @parent matching @pattern made since @since.
+
+    Args:
+        parent: Where to look.
+        pattern: The glob pattern.
+        since: The earliest modification time [s] (time.time; 1 s of slack).
+
+    Returns:
+        The folder, or None.
+    """
     found = [p for p in parent.glob(pattern) if p.is_dir() and p.stat().st_mtime >= since - 1]
     return max(found, key=lambda p: p.stat().st_mtime) if found else None
 
 
 def read_summary(folder: Path | None) -> dict | None:
-    """The folder's summary.json; None if there is none or it is broken."""
+    """Read @folder's summary.json; None if there is none or it is broken."""
     if folder is None or not (folder / "summary.json").exists():
         return None
     try:
@@ -193,25 +246,42 @@ def read_summary(folder: Path | None) -> dict | None:
 
 
 def error_tail(stderr: str, lines: int = 6) -> str:
-    """The last @lines lines of a child's stderr."""
+    """Return the last @lines lines of a child's @stderr."""
     return "\n".join(stderr.strip().splitlines()[-lines:])
 
 
 @dataclass
 class ChildRun:
-    """A finished child: its exit code, stderr, output folder and summary.json."""
+    """A finished child process.
+
+    Attributes:
+        code: Its exit code.
+        stderr: Its stderr.
+        folder: Its output folder (None if it made none).
+        summary: Its summary.json (None if missing or broken).
+    """
     code: int
     stderr: str
     folder: Path | None
     summary: dict | None
 
     def folder_str(self) -> str | None:
-        """The output folder as a string (None if it made none)."""
+        """Return the output folder as a string (None if it made none)."""
         return str(self.folder) if self.folder else None
 
 
 def run_and_collect(cmd: list[str], parent: Path, pattern: str, since: float) -> ChildRun:
-    """Runs a child (run_child), then finds its newest output folder and reads its summary."""
+    """Run a child (run_child), then find its newest output folder and read its summary.
+
+    Args:
+        cmd: The command line.
+        parent: Where the child makes its output folder.
+        pattern: The output folder's glob pattern.
+        since: When the child was started [s] (time.time).
+
+    Returns:
+        The ChildRun.
+    """
     code, err = run_child(cmd)
     folder = newest_folder(parent, pattern, since)
     return ChildRun(code, err, folder, read_summary(folder))
@@ -221,7 +291,14 @@ def run_and_collect(cmd: list[str], parent: Path, pattern: str, since: float) ->
 
 @dataclass
 class VerdictRow:
-    """A judged result: what, the measured value, the pass limit, ok (None: not judged)."""
+    """A judged result, one row of the report's tables (stored in session.json).
+
+    Attributes:
+        what: What was measured.
+        measured: The measured value, formatted.
+        limit: The pass limit, as text.
+        ok: Whether it passed; None: not judged (a note only).
+    """
     what: str
     measured: str
     limit: str
@@ -229,14 +306,22 @@ class VerdictRow:
 
 
 def judge(rows: list[VerdictRow]) -> tuple[bool | None, list[dict]]:
-    """The overall verdict (all judged rows ok; None if none judged) and the rows as dicts."""
+    """Judge a step from its rows.
+
+    Args:
+        rows: The step's verdict rows.
+
+    Returns:
+        (the overall verdict: all judged rows ok, None if none was judged; the rows
+        as dicts).
+    """
     out = [asdict(r) for r in rows]
     judged = [r["ok"] for r in out if r["ok"] is not None]
     return (all(judged) if judged else None), out
 
 
 def verdict_calibrate(s: dict) -> list[VerdictRow]:
-    """Step 2: points recorded and the held-out errors of the calibration."""
+    """Judge step 2 from lab_check calibrate's summary @s: points recorded, held-out errors."""
     val = s.get("validation", {}) or {}
     px, mm = val.get("pixel_rmse"), val.get("xy_rmse_mm")
     return [VerdictRow("points recorded", f"{s.get('recorded')} of 27", ">= 15",
@@ -249,8 +334,16 @@ def verdict_calibrate(s: dict) -> list[VerdictRow]:
 
 @dataclass
 class TimingStats:
-    """One run of the timing chain in ms: lateness per move, median, spread, move_to_q
-    durations, the get_q period and the grab duration (None without the camera)."""
+    """The statistics of one run of the timing chain [ms].
+
+    Attributes:
+        err_ms: The lateness per move (NaNs dropped).
+        median_ms: The lateness's median.
+        spread_ms: The lateness's max - min.
+        move_to_q_ms: The move_to_q call durations.
+        period_ms: The get_q sampling period.
+        grab_ms: The median grab duration (None without the camera).
+    """
     err_ms: list
     median_ms: float
     spread_ms: float
@@ -260,7 +353,7 @@ class TimingStats:
 
 
 def timing_stats(rows: list[dict]) -> TimingStats:
-    """The statistics of one run of the timing chain (lab_check's rows)."""
+    """Compute the statistics of one run of the timing chain from lab_check's @rows."""
     moves = [r for r in rows if "move" in r]
     errs = [1000 * r["error_s"] for r in moves if r["error_s"] == r["error_s"]]
     mtq = [1000 * r["move_to_q_s"] for r in moves]
@@ -274,7 +367,12 @@ def timing_stats(rows: list[dict]) -> TimingStats:
 
 
 def timing_run_rows(label: str, st: TimingStats) -> list[VerdictRow]:
-    """The verdict rows of one run of the timing chain."""
+    """Return the verdict rows of one run of the timing chain.
+
+    Args:
+        label: The run's name.
+        st: The run's statistics.
+    """
     rows = [
         VerdictRow(f"{label}: lateness per move [ms]", ", ".join(f"{e:+.0f}" for e in st.err_ms),
                    "abs(median) <= 30", abs(st.median_ms) <= 30),
@@ -291,7 +389,10 @@ def timing_run_rows(label: str, st: TimingStats) -> list[VerdictRow]:
 
 
 def verdict_timing(s: dict) -> list[VerdictRow]:
-    """Step 3: each run's lateness, move_to_q and get_q period, and the camera's effect."""
+    """Judge step 3 from lab_check timing's summary @s.
+
+    Each run's lateness, move_to_q and get_q period, and the camera thread's effect.
+    """
     rows = []
     stats = {k: timing_stats(v) for k, v in s.items() if k in ("plain", "camera")}
     for key, label in (("plain", "run 1 (no camera)"), ("camera", "run 2 (camera grabbing)")):
@@ -308,7 +409,12 @@ def verdict_timing(s: dict) -> list[VerdictRow]:
 
 
 def verdict_turntable(s: dict, track_s: float) -> list[VerdictRow]:
-    """Step 4: detections, period, residuals and the tracker's drift against the fit."""
+    """Judge step 4: detections, period, residuals and the tracker's drift against the fit.
+
+    Args:
+        s: lab_check turntable's summary.
+        track_s: How long the tracker ran [s].
+    """
     d = s.get("tracker_minus_fit_deg") or []
     rate = abs(d[-1] - d[0]) / track_s if len(d) > 1 else None
     axis = s.get("axis_mm") or [float("nan")] * 2
@@ -329,7 +435,7 @@ def verdict_turntable(s: dict, track_s: float) -> list[VerdictRow]:
 
 
 def verdict_fov(s: dict) -> list[VerdictRow]:
-    """Step 5: how often markers were seen and where the base was seen (notes only)."""
+    """Judge step 5 from lab_check fov's summary @s: where markers were seen (notes only)."""
     samples = s.get("samples") or []
     seen = [r for r in samples if r.get("markers", 0) > 0]
     both = [r for r in samples if r.get("markers", 0) >= 2]
@@ -346,7 +452,7 @@ def verdict_fov(s: dict) -> list[VerdictRow]:
 
 
 def predicted_end(log_text: str) -> float | None:
-    """The 'predicted end' time [s] from the solver's log (the last one); None if none."""
+    """Return the last 'predicted end' time [s] in the solver's @log_text; None if none."""
     end = None
     for line in log_text.splitlines():
         if "predicted end" in line:
@@ -358,7 +464,12 @@ def predicted_end(log_text: str) -> float | None:
 
 
 def verdict_dryrun(s: dict, log_text: str) -> list[VerdictRow]:
-    """Step 6: every phase ran, the key log lines, the predicted end within the limit."""
+    """Judge step 6: every phase ran, the key log lines, the predicted end within the limit.
+
+    Args:
+        s: run_solver's summary.json.
+        log_text: run_solver's log.txt.
+    """
     phases = s.get("phases", {})
     rows = []
     for name, rec in phases.items():
@@ -379,17 +490,28 @@ def verdict_dryrun(s: dict, log_text: str) -> list[VerdictRow]:
 
 
 def fmt(x, digits: int) -> str:
-    """@x with @digits decimals; '-' for None."""
+    """Format @x with @digits decimals; '-' for None."""
     return "-" if x is None else f"{x:.{digits}f}"
 
 
 # --- the session ---
 
 class Session:
-    """The session's record (session.json) and report (report.md) in its folder."""
+    """The session's record (session.json) and report (report.md) in its folder.
+
+    Attributes:
+        folder: The session's folder.
+        path: Its session.json.
+        data: The record: started, sim, host, git, calibration, steps, notes.
+    """
 
     def __init__(self, folder: Path, args) -> None:
-        """Loads the session in @folder, or starts a new one there."""
+        """Load the session in @folder, or start a new one there.
+
+        Args:
+            folder: The session's folder.
+            args: The parsed command line (``sim``, ``calibration``).
+        """
         self.folder = folder
         self.path = folder / "session.json"
         if self.path.exists():
@@ -404,19 +526,19 @@ class Session:
         self.save()
 
     def save(self) -> None:
-        """Writes session.json and report.md."""
+        """Write session.json and report.md."""
         self.path.write_text(json.dumps(self.data, indent=2, default=str), encoding="utf-8")
         (self.folder / "report.md").write_text(report(self.data), encoding="utf-8")
 
     def step(self, n: int) -> dict:
-        """The record of step @n (created empty if new)."""
+        """Return the record of step @n (created empty if new)."""
         return self.data["steps"].setdefault(str(n), {})
 
 
 def git_state() -> dict:
-    """The repo's HEAD, its subject and whether the working tree is modified."""
+    """Return the repo's HEAD, its subject and whether the working tree is modified."""
     def git(*a):
-        """Runs git with @a in the repo; its stdout."""
+        """Run git with the arguments @a in the repo; return its stdout."""
         r = subprocess.run(["git", *a], cwd=REPO, capture_output=True, text=True)
         return r.stdout.strip()
     return {"head": git("rev-parse", "--short", "HEAD"), "subject": git("log", "-1", "--format=%s"),
@@ -424,15 +546,26 @@ def git_state() -> dict:
 
 
 def start_as_predicted(delta_s: float) -> bool:
-    """Whether the start (@delta_s against the prediction) is on time or whole turns early:
-    the prediction keeps START_SLACK, so it may count a turn more than the robot needs;
-    a late start means the start angle was missed."""
+    """Tell whether the start is on time or whole turns early (within 1 s).
+
+    The prediction keeps START_SLACK, so it may count a turn more than the robot
+    needs; a late start means the start angle was missed.
+
+    Args:
+        delta_s: The real start minus the predicted one [s].
+    """
     turns = max(0, round(-delta_s / SPIN_PERIOD))
     return abs(delta_s + turns * SPIN_PERIOD) < 1.0
 
 
 def overhead_run_rows(i: int, r: dict, assumed) -> list[VerdictRow]:
-    """The verdict rows of step 7's run @i (phase 3's record @r)."""
+    """Return the verdict rows of step 7's run.
+
+    Args:
+        i: The run's number.
+        r: The run's phase 3 record from its summary.json.
+        assumed: The EXEC_OVERHEAD the run assumed [s].
+    """
     rows = [VerdictRow(f"run {i}: beyond the modelled approach [s]", f"{r['overhead_s']:.2f}",
                        f"<= EXEC_OVERHEAD {assumed:g}", r["overhead_s"] <= assumed)]
     if r.get("camera_ready_wait_s") is not None:
@@ -450,8 +583,11 @@ def overhead_run_rows(i: int, r: dict, assumed) -> list[VerdictRow]:
 
 
 def verdict_overhead(runs: list[dict]) -> list[VerdictRow]:
-    """Step 7: phase 3's time before its wait beyond the modelled approach (EXEC_OVERHEAD)
-    and the start against the prediction, per run and overall."""
+    """Judge step 7 from its runs' phase 3 records.
+
+    Phase 3's time before its wait beyond the modelled approach (against
+    EXEC_OVERHEAD) and the start against the prediction, per run and overall.
+    """
     rows, overheads = [], []
     assumed = next((r["exec_overhead_assumed_s"] for r in runs if "exec_overhead_assumed_s" in r),
                    None)
@@ -471,17 +607,24 @@ def verdict_overhead(runs: list[dict]) -> list[VerdictRow]:
 
 
 def lab_cmd(check: str, sim: bool, *extra: str) -> list[str]:
-    """The command line of a lab_check.py check."""
+    """Return the command line of the lab_check.py @check (with --sim if @sim, then @extra)."""
     return [sys.executable, str(LAB_CHECK), check, *(["--sim"] if sim else []), *extra]
 
 
 def solver_cmd(sim: bool, flags: list[str], extra: list[str]) -> list[str]:
-    """The command line of run_solver.py: @flags, --real unless @sim, then @extra."""
+    """Return the command line of run_solver.py: @flags, --real unless @sim, then @extra."""
     return [sys.executable, str(RUN_SOLVER), *flags, *([] if sim else ["--real"]), *extra]
 
 
 def need_calibration(sess: Session) -> str | None:
-    """The calibration file for steps 4-7: the session's, else (asked) the newest real one."""
+    """Find the calibration file for steps 4-7: the session's, else (asked) the newest real one.
+
+    Args:
+        sess: The session (the chosen file is recorded in it).
+
+    Returns:
+        The file's path, or None (none, declined, or the simulator's own).
+    """
     cal = sess.data.get("calibration")
     if cal and Path(cal).exists():
         return cal
@@ -502,7 +645,15 @@ def need_calibration(sess: Session) -> str | None:
 # --- the steps ---
 
 def ask_dim(row: dict, old: float | None) -> tuple[float | None, bool]:
-    """Asks for one measured dimension: (the value, whether it was cleared with '-')."""
+    """Ask for one measured dimension.
+
+    Args:
+        row: The dims check's row ({"what", "model_mm", ...}).
+        old: The last measured value [mm] (Enter keeps it), or None.
+
+    Returns:
+        (the value [mm] or None, whether it was cleared with '-').
+    """
     hint = f" [{old}]" if old is not None else ""
     while True:
         text = ask(f"  {row['what']} (model {row['model_mm']:.1f}){hint}: ")
@@ -517,7 +668,12 @@ def ask_dim(row: dict, old: float | None) -> tuple[float | None, bool]:
 
 
 def dim_row(row: dict, value: float | None) -> VerdictRow:
-    """The verdict row of a measured dimension against the model (+-DIMS_TOLERANCE_MM)."""
+    """Return the verdict row of a measured dimension against the model (+-DIMS_TOLERANCE_MM).
+
+    Args:
+        row: The dims check's row.
+        value: The measured value [mm], or None (not judged).
+    """
     if value is None:
         return VerdictRow(row["what"], "-", f"{row['model_mm']:.1f} +-1", None)
     diff = value - row["model_mm"]
@@ -526,7 +682,13 @@ def dim_row(row: dict, value: float | None) -> VerdictRow:
 
 
 def step_dims(rec: dict, sess: Session, t0: float) -> None:
-    """Step 1: the model's dimensions, then the measured values asked and judged."""
+    """Run step 1: the model's dimensions, then the measured values asked and judged.
+
+    Args:
+        rec: The step's record (filled in).
+        sess: The session.
+        t0: When the step started [s] (time.time).
+    """
     run = run_and_collect(lab_cmd("dims", False), LAB_OUT, "*_dims", t0)
     rec.update(exit=run.code, folder=run.folder_str(), stderr=error_tail(run.stderr))
     if run.summary is None:
@@ -551,8 +713,17 @@ def step_dims(rec: dict, sess: Session, t0: float) -> None:
 
 
 def calibration_args(check: str, sess: Session, args, rec: dict) -> list[str] | None:
-    """The extra command-line arguments of a step (calibration, tracker time); None if
-    the step needs a calibration and has none (recorded as skipped)."""
+    """Return the extra command-line arguments of a step (calibration, tracker time).
+
+    Args:
+        check: The step's check.
+        sess: The session.
+        args: The parsed command line (``track``).
+        rec: The step's record (marked skipped if there is no calibration).
+
+    Returns:
+        The arguments, or None if the step needs a calibration and has none.
+    """
     extra: list[str] = []
     if check in ("turntable", "fov", "dryrun", "overhead"):
         cal = need_calibration(sess)
@@ -567,13 +738,19 @@ def calibration_args(check: str, sess: Session, args, rec: dict) -> list[str] | 
 
 
 def ask_overhead_runs() -> int:
-    """How many runs step 7 makes (OVERHEAD_RUNS by default)."""
+    """Ask how many runs step 7 makes (OVERHEAD_RUNS by default)."""
     n_runs = ask(f"How many runs? [{OVERHEAD_RUNS}] ", str(OVERHEAD_RUNS))
     return int(n_runs) if n_runs.strip().isdigit() else OVERHEAD_RUNS
 
 
 def step_overhead(rec: dict, extra: list[str], sim: bool) -> None:
-    """Step 7: run_solver --stop-before-traversal a few times (each confirmed on the robot)."""
+    """Run step 7: run_solver --stop-before-traversal a few times (each confirmed on the robot).
+
+    Args:
+        rec: The step's record (filled in).
+        extra: The extra command-line arguments (calibration).
+        sim: Against the simulator.
+    """
     n_runs = ask_overhead_runs()
     runs, folders = [], []
     for i in range(n_runs):
@@ -596,7 +773,14 @@ def step_overhead(rec: dict, extra: list[str], sim: bool) -> None:
 
 
 def step_dryrun(rec: dict, extra: list[str], sim: bool, t0: float) -> None:
-    """Step 6: run_solver --stop-after 2 (perception and planning only), judged from its log."""
+    """Run step 6: run_solver --stop-after 2 (perception and planning only), judged from its log.
+
+    Args:
+        rec: The step's record (filled in).
+        extra: The extra command-line arguments (calibration).
+        sim: Against the simulator.
+        t0: When the step started [s] (time.time).
+    """
     run = run_and_collect(solver_cmd(sim, ["--stop-after", "2"], extra), RUNS, "*", t0)
     folder = run.folder
     log_text = (folder / "log.txt").read_text(encoding="utf-8", errors="replace") \
@@ -607,7 +791,16 @@ def step_dryrun(rec: dict, extra: list[str], sim: bool, t0: float) -> None:
 
 
 def step_check(check: str, rec: dict, sess: Session, args, extra: list[str], t0: float) -> None:
-    """Steps 2-5: a lab_check.py check, judged; then the operator's questions."""
+    """Run steps 2-5: a lab_check.py check, judged; then the operator's questions.
+
+    Args:
+        check: The check's name.
+        rec: The step's record (filled in).
+        sess: The session (a passing calibration is recorded in it).
+        args: The parsed command line.
+        extra: The extra command-line arguments.
+        t0: When the step started [s] (time.time).
+    """
     sim = sess.data["sim"]
     run = run_and_collect(lab_cmd(check, sim, *extra), LAB_OUT,
                           f"*_{check}{'_sim' if sim else ''}", t0)
@@ -636,7 +829,7 @@ def step_check(check: str, rec: dict, sess: Session, args, extra: list[str], t0:
 
 
 def do_step(n: int, sess: Session, args) -> None:
-    """Runs step @n and records its result in the session."""
+    """Run step @n and record its result in the session @sess."""
     step = STEPS[n]
     check = step.check
     rec = sess.step(n)
@@ -658,7 +851,7 @@ def do_step(n: int, sess: Session, args) -> None:
 
 
 def print_verdict(rec: dict) -> None:
-    """Prints a step's rows and its overall verdict."""
+    """Print a step's rows and its overall verdict from its record @rec."""
     for r in rec.get("rows", []):
         mark = {True: "ok  ", False: "FAIL", None: "    "}[r["ok"]]
         print(f"  [{mark}] {r['what']}: {r['measured']}  (pass: {r['limit']})")
@@ -669,6 +862,7 @@ def print_verdict(rec: dict) -> None:
 
 # --- the report ---
 
+# Which solver constant each check's deviation points to (printed in the report).
 DEVIATIONS_HELP = ("Constants by check (guide): dims -> `planning/wire.py` (`BAR_HALF`, `TOP_Z`, "
                    "`OPEN_END_X`, `ARC_RADIUS`, `JOG_*`, `RING_*`), marker height -> Vojtěch's "
                    "`MARKER_HEIGHT_ABOVE_TABLE_M`; timing offset -> `COMMAND_DELAY` in "
@@ -678,7 +872,7 @@ DEVIATIONS_HELP = ("Constants by check (guide): dims -> `planning/wire.py` (`BAR
 
 
 def report_header(data: dict) -> list[str]:
-    """The report's title and the session's facts (host, git, calibration)."""
+    """Return the report's title and the session's facts (host, git, calibration)."""
     return [f"# Lab check session {data['started']}" + (" (SIMULATOR)" if data["sim"] else ""), "",
             f"- host `{data['host']}`, git `{data['git']['head']}` ({data['git']['subject']})"
             + (", **working tree modified**" if data["git"]["dirty"] else ""),
@@ -687,7 +881,7 @@ def report_header(data: dict) -> list[str]:
 
 
 def step_result(rec: dict | None) -> str:
-    """A step's result for the overview table."""
+    """Return a step's result for the overview table from its record @rec."""
     if not rec:
         return "not run"
     if rec.get("skipped") and not rec.get("rows"):
@@ -697,13 +891,13 @@ def step_result(rec: dict | None) -> str:
 
 
 def repo_relative(folder: str | None) -> str | None:
-    """@folder relative to the repo (posix) when inside it, else as is."""
+    """Return @folder relative to final/ (posix) when inside it, else as is."""
     return Path(folder).relative_to(REPO).as_posix() if folder and Path(folder).is_relative_to(REPO) \
         else folder
 
 
 def report_overview(data: dict) -> list[str]:
-    """The overview table: every step's result and folder."""
+    """Return the overview table: every step's result and folder."""
     lines = ["## Overview", "", "| # | Check | Result | Folder |", "|---|---|---|---|"]
     for n, step in STEPS.items():
         rec = data["steps"].get(str(n))
@@ -714,7 +908,16 @@ def report_overview(data: dict) -> list[str]:
 
 
 def report_step(n: int, step: Step, rec: dict | None) -> tuple[list[str], list[str]]:
-    """A step's section of the report and its deviations (failed rows)."""
+    """Return a step's section of the report and its deviations (failed rows).
+
+    Args:
+        n: The step's number.
+        step: The step.
+        rec: Its record, or None if not run.
+
+    Returns:
+        (the section's lines, the deviation lines).
+    """
     lines, deviations = [], []
     if not rec or not rec.get("rows"):
         if rec and rec.get("stderr"):
@@ -737,7 +940,7 @@ def report_step(n: int, step: Step, rec: dict | None) -> tuple[list[str], list[s
 
 
 def report(data: dict) -> str:
-    """The session's report.md: overview, each step's rows, the deviations, the notes."""
+    """Return the session's report.md: overview, each step's rows, the deviations, the notes."""
     lines = report_header(data) + report_overview(data)
     deviations = []
     for n, step in STEPS.items():
@@ -754,7 +957,7 @@ def report(data: dict) -> str:
 # --- the session's loop ---
 
 def session_folder(args) -> Path:
-    """The folder of the session: the latest one with --resume (if any), else a new one."""
+    """Return the session's folder: the latest one with --resume (if any), else a new one."""
     folder = None
     if args.resume:
         old = sorted(LAB_OUT.glob("session_*" + ("_sim" if args.sim else "")))
@@ -768,7 +971,11 @@ def session_folder(args) -> Path:
 
 
 def ask_choice(sess: Session) -> str:
-    """Asks run / skip / note / quit; notes are recorded and the question repeated."""
+    """Ask run / skip / note / quit; notes are recorded and the question repeated.
+
+    Returns:
+        The answer, lower case: '' (run), 's', 'q' or anything else (treated as run).
+    """
     choice = ask("\nEnter = run, s = skip, n = add a note, q = quit: ").lower()
     while choice == "n":
         sess.data["notes"].append((datetime.now().strftime("%H:%M"), ask("  note: ")))
@@ -778,8 +985,18 @@ def ask_choice(sess: Session) -> str:
 
 
 def introduce_step(n: int, step: Step, sess: Session, args, warned_home: bool) -> bool:
-    """Prints the step's banner, set-up, the homing warning (once) and an earlier result;
-    returns whether the homing warning has been shown."""
+    """Print the step's banner, set-up, the homing warning (once) and an earlier result.
+
+    Args:
+        n: The step's number.
+        step: The step.
+        sess: The session.
+        args: The parsed command line.
+        warned_home: Whether the homing warning has been shown already.
+
+    Returns:
+        Whether the homing warning has been shown now.
+    """
     banner(f"Step {n}: {step.check} - {step.title}")
     print(step.setup)
     if step.moves and not args.sim and not warned_home:
@@ -794,7 +1011,7 @@ def introduce_step(n: int, step: Step, sess: Session, args, warned_home: bool) -
 
 
 def run_step(n: int, sess: Session, args) -> None:
-    """Runs step @n, saves, prints its verdict and asks for a note."""
+    """Run step @n, save, print its verdict and ask for a note."""
     sess.step(n).pop("skipped", None)
     try:
         do_step(n, sess, args)
@@ -810,7 +1027,7 @@ def run_step(n: int, sess: Session, args) -> None:
 
 
 def main() -> None:
-    """Parses the command line and runs the session's steps one by one."""
+    """Parse the command line and run the session's steps one by one."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--sim", action="store_true", help="every check against the simulator")
     ap.add_argument("--resume", action="store_true", help="continue the latest session")
@@ -848,7 +1065,7 @@ def main() -> None:
     banner("Session recorded")
     print(f"{folder / 'report.md'}\n\nResume with: uv run final/lab/lab_session.py --resume"
           + (" --sim" if args.sim else "") + "\nNothing was committed: commit the results when "
-          "Prokop asks (experiments/lab/, data/calibration/, runs/).")
+          "Prokop asks (final/results/lab/, final/data/calibration/, final/results/runs/).")
 
 
 if __name__ == "__main__":

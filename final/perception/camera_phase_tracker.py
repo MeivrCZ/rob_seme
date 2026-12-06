@@ -1,4 +1,14 @@
-"""Update the fitted turntable phase from time-stamped ArUco detections."""
+"""Phase 3 (execution): track the turntable's angle from live, time-stamped ArUco detections.
+
+`CameraPhaseTracker` runs a worker thread that grabs camera images, localises the base
+in each (`perception.advanced_aruco`) and gates every detection against the phase-1
+turntable model: the angle must continue the previous accepted observation within
+PHASE_GATE, the position must lie on the fitted orbit, and over a longer window the
+travel must match the fitted speed (a stopped or reversed turntable would otherwise
+pass the frame-to-frame gate). Accepted observations refresh a `PhaseEstimate` (angle,
+signed speed, covariance) that the executor reads; between them
+`PhaseEstimate.predict` extrapolates with growing uncertainty.
+"""
 
 from __future__ import annotations
 
@@ -14,32 +24,46 @@ from perception.advanced_aruco import AdvancedArucoFinder, ArucoResult, TimedFra
 from common.contracts import PhaseEstimate, rot_z
 
 
-PHASE_GATE = np.deg2rad(6.0)
-SPEED_CHECK_WINDOW = 0.8  # seconds of accepted observations
-MIN_SPEED_CHECK_TRAVEL = np.deg2rad(5.0)
-SPEED_CHECK_PHASE_TOLERANCE = np.deg2rad(2.5)
-SPEED_SD = np.deg2rad(0.8)  # rad/s, until the phase model is calibrated on hardware
+PHASE_GATE = np.deg2rad(6.0)  # [rad] largest accepted jump from the predicted angle
+SPEED_CHECK_WINDOW = 0.8  # [s] minimum span of accepted observations kept for the speed check
+MIN_SPEED_CHECK_TRAVEL = np.deg2rad(5.0)  # [rad] travel needed before the speed counts as confirmed
+SPEED_CHECK_PHASE_TOLERANCE = np.deg2rad(2.5)  # [rad] + 12 % of the travel: allowed speed-check error
+SPEED_SD = np.deg2rad(0.8)  # [rad/s] speed uncertainty, until the phase model is calibrated on hardware
 
 
 class CameraPhaseTracker:
-    """Continuously observe a fitted, rotating turntable in a camera worker.
+    """Continuously observe a fitted, rotating turntable in a camera worker thread.
 
-    The phase reference stays at the most recent accepted exposure. During a
-    gap, PhaseEstimate.predict propagates it using the signed fitted speed and
-    increases the uncertainty with the time since that exposure.
+    Use as a context manager (the thread runs inside the `with`). The phase reference
+    stays at the most recent accepted exposure. During a gap, `PhaseEstimate.predict`
+    propagates it using the signed fitted speed and increases the uncertainty with the
+    time since that exposure.
     """
 
     def __init__(self, finder: AdvancedArucoFinder, grab_image: Callable[[], np.ndarray],
                  camera_delay: float, *, speed_sd: float = SPEED_SD,
                  clock: Callable[[], float] = time.monotonic) -> None:
-        """Validate the fitted model and settings and prepare (but do not start) the worker thread."""
+        """Validate the fitted model and settings; prepare (but do not start) the worker thread.
+
+        Args:
+            finder: The base localiser; its detector and calibration are reused with
+                its turntable model.
+            grab_image: Returns one camera image (called from the worker thread).
+            camera_delay: Delay from the exposure to the image's arrival [s].
+            speed_sd: Standard deviation of the speed in the estimates [rad/s].
+            clock: The clock of the exposure times [s].
+
+        Raises:
+            ValueError: No model of a turning turntable, or a negative / non-finite
+                delay, or a non-positive / non-finite speed_sd.
+        """
         model = finder.turntable
         if model is None or model.direction not in (-1, 1) or not np.isfinite(model.omega) or model.omega <= 0:
-            raise ValueError("Pro sledování je potřeba model otáčející se točny.")
+            raise ValueError("Tracking needs the model of a turning turntable.")
         if not np.isfinite(camera_delay) or camera_delay < 0:
-            raise ValueError("Zpoždění kamery musí být konečné a nezáporné.")
+            raise ValueError("The camera delay must be finite and non-negative.")
         if not np.isfinite(speed_sd) or speed_sd <= 0:
-            raise ValueError("Nejistota rychlosti musí být kladná a konečná.")
+            raise ValueError("The speed uncertainty must be positive and finite.")
 
         self._model = model
         self._omega = model.direction * model.omega
@@ -69,7 +93,17 @@ class CameraPhaseTracker:
         self._thread.join()
 
     def wait_ready(self, timeout: float) -> bool:
-        """Wait until real observations confirm the fitted rotation."""
+        """Wait until real observations confirm the fitted rotation.
+
+        Args:
+            timeout: The longest wait [s].
+
+        Returns:
+            True when an estimate is ready (and the tracker still runs).
+
+        Raises:
+            RuntimeError: The worker thread failed.
+        """
         with self._changed:
             self._changed.wait_for(
                 lambda: self._estimate is not None or self._error is not None or self._stop.is_set(), timeout,
@@ -78,19 +112,23 @@ class CameraPhaseTracker:
             return self._estimate is not None and not self._stop.is_set()
 
     def estimate(self) -> PhaseEstimate:
-        """Return a copy of the latest phase estimate; raise if the tracker failed, stopped or is not ready."""
+        """Return a copy of the latest phase estimate.
+
+        Raises:
+            RuntimeError: The tracker failed, has stopped, or is not ready yet.
+        """
         with self._changed:
             self._raise_if_failed()
             if self._stop.is_set():
-                raise RuntimeError("Sledování točny už skončilo.")
+                raise RuntimeError("Turntable tracking has already stopped.")
             if self._estimate is None:
-                raise RuntimeError("Kamera zatím nepotvrdila fázi otáčející se točny.")
+                raise RuntimeError("The camera has not confirmed the turntable's phase yet.")
             return replace(self._estimate, covariance=self._estimate.covariance.copy())
 
     def _raise_if_failed(self) -> None:
         """Re-raise an error of the worker thread (call with the lock held)."""
         if self._error is not None:
-            raise RuntimeError(f"Sledování točny selhalo: {self._error}") from self._error
+            raise RuntimeError(f"Turntable tracking failed: {self._error}") from self._error
 
     def _run(self) -> None:
         """Worker loop: grab images, localise the base and feed the observations."""
@@ -109,7 +147,12 @@ class CameraPhaseTracker:
                 self._changed.notify_all()
 
     def _observe(self, result: ArucoResult) -> None:
-        """Gate one ArUco result against the model and, if accepted, refresh the phase estimate."""
+        """Gate one ArUco result against the model and, if accepted, refresh the phase estimate.
+
+        Predictions (no detected pose) are ignored. The first estimate is published only
+        once the speed check has confirmed the rotation; afterwards every accepted
+        observation refreshes it.
+        """
         timestamp = result.t_capture
         pose = result.pose
         if pose is None or not np.isfinite(result.yaw) or not np.isfinite(result.xy).all():
@@ -142,7 +185,11 @@ class CameraPhaseTracker:
                 self._changed.notify_all()
 
     def _predicted_theta(self, timestamp: float) -> float | None:
-        """Phase expected at timestamp from the newest observation (or the model); None if out of order."""
+        """Return the phase expected at @timestamp [s] from the newest observation (or the model).
+
+        Returns:
+            The predicted angle [rad], or None for a time not after the newest observation.
+        """
         observations = self._observations
         predicted = self._model.theta_at(timestamp)
         if observations:
@@ -153,13 +200,30 @@ class CameraPhaseTracker:
         return predicted
 
     def _position_consistent(self, xy: np.ndarray, theta: float, two_markers: bool) -> bool:
-        """Check the measured base XY lies where the model puts it at phase theta."""
+        """Check that the measured base XY lies where the model puts it at phase @theta.
+
+        Args:
+            xy: The measured base centre [m].
+            theta: The turntable angle [rad].
+            two_markers: Both markers seen (tolerance 10 mm, else 16 mm).
+
+        Returns:
+            True if consistent.
+        """
         expected_xy = self._model.axis_xy + rot_z(theta)[:2, :2] @ self._model.base_offset
         return not np.linalg.norm(xy - expected_xy) > (0.010 if two_markers else 0.016)
 
     def _speed_confirmed(self, timestamp: float, theta: float) -> bool | None:
-        """Compare with the oldest kept observation: True if the travel confirms the speed,
-        False if there is too little travel to tell, None if the speed check fails."""
+        """Check the fitted speed against the oldest kept observation.
+
+        Args:
+            timestamp: Exposure time of the new observation [s].
+            theta: Its angle [rad].
+
+        Returns:
+            True if the travel confirms the speed, False if there is too little travel
+            to tell, None if the speed check fails.
+        """
         # A stopped or reversed turntable can pass the frame-to-frame angle gate.
         # Compare with an older observation before refreshing the reference.
         observations = self._observations

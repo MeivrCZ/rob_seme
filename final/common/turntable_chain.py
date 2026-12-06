@@ -1,4 +1,7 @@
-"""Task P1.1: the turntable, base, puzzle and path checkpoints as a one-joint robot.
+"""The turntable, base, puzzle and path checkpoints as a one-joint robot (task P1.1).
+
+Shared: it gives the same poses as contracts.TurntableModel (the reference
+implementation), plus every frame of the task models, by link name.
 
 The turntable is modelled like the spatial robot of lab 2 (HW02): a URDF whose
 FK gives every frame. Its only joint is the turntable angle theta (continuous,
@@ -42,21 +45,21 @@ from common.contracts import PuzzlePath, TurntableModel, translation
 JOINT = "theta"  # the turntable joint
 WORLD = "world"  # the robot base frame
 AXIS = "turntable_axis"  # on the table, at the turntable's axis
-TURNTABLE = "turntable_link"
-TOP = "top"
-BASE = "base_link"
-MOUNT = "puzzle_mount"
-PUZZLE = f"{TASK_PUZZLE}_link"
+TURNTABLE = "turntable_link"  # the link the joint turns
+TOP = "top"  # the turntable top (turntable.urdf)
+BASE = "base_link"  # the ArUco base (base.urdf)
+MOUNT = "puzzle_mount"  # where the puzzle sits in the base's groove
+PUZZLE = f"{TASK_PUZZLE}_link"  # the puzzle frame
 MARKERS = ("guide_1", "guide_2")  # ArUco marker centres on the base
 
 
 def checkpoint_name(i: int) -> str:
-    """Link name of checkpoint @i."""
+    """Return the link name of checkpoint ``i``."""
     return f"checkpoint_{i:03d}"
 
 
 def _origin(T: np.ndarray) -> ET.Element:
-    """URDF <origin> of a transform, in full precision.
+    """Build the URDF <origin> of a transform, in full precision.
 
     Args:
         T: 4x4 transform.
@@ -71,7 +74,7 @@ def _origin(T: np.ndarray) -> ET.Element:
 
 def _joint(name: str, kind: str, parent: str, child: str, T: np.ndarray
            ) -> ET.Element:
-    """A URDF <joint> element.
+    """Build a URDF <joint> element.
 
     Args:
         name: Joint name.
@@ -93,13 +96,13 @@ def _joint(name: str, kind: str, parent: str, child: str, T: np.ndarray
 
 
 def _model_elements() -> list[ET.Element]:
-    """Materials, links and joints of the turntable, base and puzzle URDFs, as they are."""
+    """Return the materials, links and joints of the turntable, base and puzzle URDFs, as they are."""
     return [element for name in ("turntable", "base", TASK_PUZZLE)
             for element in ET.parse(MODELS / f"{name}.urdf").getroot()]
 
 
 def _base_pose(model: TurntableModel) -> np.ndarray:
-    """Pose of the base in the turntable top frame (offset, on the foam, base_yaw)."""
+    """Return the pose of the base in the turntable top frame (offset, on the foam, base_yaw)."""
     c, s = np.cos(model.base_yaw), np.sin(model.base_yaw)
     T_base = translation(*model.base_offset, BASE_FOAM)
     T_base[:2, :2] = [[c, -s], [s, c]]
@@ -107,7 +110,7 @@ def _base_pose(model: TurntableModel) -> np.ndarray:
 
 
 def _checkpoint_elements(path: PuzzlePath) -> list[ET.Element]:
-    """A link and a fixed joint under the puzzle for every checkpoint of a path."""
+    """Build a link and a fixed joint under the puzzle for every checkpoint of a path."""
     elements = []
     for i, T in enumerate(path.frames):
         elements.append(ET.Element("link", name=checkpoint_name(i)))
@@ -117,7 +120,7 @@ def _checkpoint_elements(path: PuzzlePath) -> list[ET.Element]:
 
 
 def chain_urdf(model: TurntableModel, path: PuzzlePath | None = None) -> str:
-    """Writes the chain as a URDF document.
+    """Write the chain as a URDF document.
 
     Args:
         model: The turntable model (fixed joints from its parameters).
@@ -151,7 +154,7 @@ class TurntableChain:
 
     def __init__(self, model: TurntableModel, path: PuzzlePath | None = None,
                  load_meshes: bool = False) -> None:
-        """Builds the chain.
+        """Build the chain.
 
         Args:
             model: The turntable model.
@@ -167,13 +170,13 @@ class TurntableChain:
         self._theta = None
 
     def _update_fk(self, theta: float) -> None:
-        """Propagates the turntable angle into the URDF (skipped if unchanged)."""
+        """Propagate the turntable angle [rad] into the URDF (skipped if unchanged)."""
         if theta != self._theta:
             self.urdf.update_cfg({JOINT: float(theta)})
             self._theta = theta
 
     def link_pose(self, link: str, theta: float) -> np.ndarray:
-        """Pose of one frame of the chain.
+        """Return the pose of one frame of the chain.
 
         Args:
             link: Link name (e.g. PUZZLE, BASE, MARKERS[0], checkpoint_name(i)).
@@ -186,7 +189,7 @@ class TurntableChain:
         return self.urdf.get_transform(link, WORLD)
 
     def link_poses(self, theta: float) -> dict[str, np.ndarray]:
-        """Poses of all frames of the chain.
+        """Return the poses of all frames of the chain.
 
         Args:
             theta: Turntable angle [rad].
@@ -197,11 +200,18 @@ class TurntableChain:
         return {link: self.link_pose(link, theta) for link in self.urdf.link_map}
 
     def puzzle_T(self, theta: float) -> np.ndarray:
-        """Pose of the puzzle frame at angle @theta (robot frame)."""
+        """Return the 4x4 pose of the puzzle frame at angle ``theta`` [rad] (robot frame)."""
         return self.link_pose(PUZZLE, theta)
 
     def checkpoint_T(self, i: int, theta: float) -> np.ndarray:
-        """Pose of checkpoint @i at angle @theta (robot frame).
+        """Return the pose of checkpoint ``i`` at an angle (robot frame).
+
+        Args:
+            i: Checkpoint index.
+            theta: Turntable angle [rad].
+
+        Returns:
+            4x4 transform, robot frame.
 
         Raises:
             ValueError: If the chain was built without a path.
@@ -211,7 +221,7 @@ class TurntableChain:
         return self.link_pose(checkpoint_name(i), theta)
 
     def checkpoint_poses(self, theta: float) -> np.ndarray:
-        """Poses of all checkpoints at angle @theta, shape (N, 4, 4), robot frame."""
+        """Return the poses of all checkpoints at angle ``theta`` [rad], shape (N, 4, 4), robot frame."""
         n = 0 if self.path is None else len(self.path.frames)
         return np.array([self.checkpoint_T(i, theta) for i in range(n)])
 

@@ -1,11 +1,15 @@
-"""Where final/'s files are: the models, the data, the outputs (one place for every path)."""
+"""Where final/'s files are: the models, the data, the outputs (one place for every path).
+
+Shared by every phase, the simulator and the tools; no other module builds a path to a
+file of final/ on its own.
+"""
 
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]  # final/
 MODELS = ROOT / "models"  # URDFs and their meshes
 SOFT_MODELS = MODELS / "soft"  # the soft collision boxes (tools/fit_soft_boxes.py)
-DATA = ROOT / "data"
+DATA = ROOT / "data"  # calibrations, measured dimensions, the reachability map
 CALIBRATION_DIR = DATA / "calibration"  # camera calibrations (lab/lab_check.py calibrate)
 MEASURED_DIMS = DATA / "measured_dims.json"  # the caliper values (lab/lab_session.py)
 REACHABILITY_MAP = DATA / "reachability_map.npz"  # tools/build_reachability_map.py

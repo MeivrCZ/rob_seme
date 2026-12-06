@@ -1,5 +1,8 @@
 """Simulated CRS93 in the Viser task scene, a drop-in replacement for ctu_crs.CRS93.
 
+The core of the simulator: run_solver.py runs it in its own process
+(simulation.sim_process) and gives the pipeline only its robot interface.
+
 Example:
     Swap one line to run a script on the real robot instead::
 
@@ -14,7 +17,8 @@ Example:
 CRS93Sim subclasses CRS93, so the kinematics (fk, ik), joint limits, q_home and
 unit conversions are ctu_crs's own; only the methods that talk to the MARS
 control unit are replaced. The replacements behave like the real robot as
-measured on the CRS93 station (docs/EXPERIMENTS.md):
+measured on the CRS93 station (the team's notes, Prokop/docs/EXPERIMENTS.md in the
+repository):
 
 * move_to_q queues a coordinated move (all joints start and stop together, a
   trapezoidal speed profile per move) and blocks only for the serial write.
@@ -30,8 +34,8 @@ measured on the CRS93 station (docs/EXPERIMENTS.md):
   know; nothing is collision checked, so the sim cannot tell whether a pose is
   safe to home from.
 * grab_image returns an image rendered from the simulated scene with the
-  camera model (camera.py: pose and intrinsics of cell.py, the attribute
-  camera), with the real timing: it blocks 0.19 s (0.8 s the first time) and
+  camera model (simulation.camera: pose and intrinsics of common.cell, the
+  attribute camera), with the real timing: it blocks 0.19 s (0.8 s the first time) and
   shows the scene as it was camera_delay before it returns. The last image is
   shown in the viewer's "Camera" panel.
 * Hard collisions: a monitor checks the exact meshes (collision.SceneCollider:
@@ -71,13 +75,16 @@ from ctu_crs import CRS93
 from numpy.typing import ArrayLike
 from simulation.viewer import SceneViewer
 
-RENDER_FPS = 30.0
-# Hardware delays [s], measured on the CRS93 (docs/MEASUREMENTS.md).
-COMMAND_DELAY = 0.063  # move_to_q call -> the joints start moving (= execution.timing.COMMAND_DELAY; lab 2026-11-27)
+RENDER_FPS = 30.0  # viewer updates per second
+# Hardware delays [s], measured on the CRS93 (the team's notes, Prokop/docs/MEASUREMENTS.md
+# in the repository). COMMAND_DELAY, SEND_DELAY and BLEND_TOL must equal those of
+# execution.timing (tests/test_timing.py); lab/measure_command_delay.py rewrites the
+# COMMAND_DELAY line in both files, so the simulator stays independent of the pipeline.
+COMMAND_DELAY = 0.063  # move_to_q call -> the joints start moving (lab 2026-11-27)
 SEND_DELAY = 0.025  # move_to_q blocks (serial write of the command)
 QUERY_DELAY = 0.05  # get_q round trip
 STATUS_DELAY = 0.01  # in_motion round trip
-CAMERA_DELAY = 0.11  # age of the image when grab_image returns
+CAMERA_DELAY = 0.11  # age of the image when grab_image returns (= common.contracts.CAMERA_DELAY)
 RENDER_RESERVE = 0.09  # s before grab_image returns: stop waiting for the monitor, render
 # Real grab_image duration [s] (ctu_crs starts and stops the camera per call) and
 # of the first call (opens the camera); for the simulated camera.
@@ -133,7 +140,7 @@ class Segment:
             t: Time on the sim clock [s]; clamped to the move.
 
         Returns:
-            The configuration [rad] at @t.
+            The configuration [rad] at ``t``.
         """
         if self.T <= 0:
             return self.q_to.copy()
@@ -180,7 +187,7 @@ class CollisionError(RuntimeError):
     """
 
     def __init__(self, message: str, record: "_Collision"):
-        """Creates the error from the collision @record."""
+        """Creates the error from the collision ``record``."""
         super().__init__(message)
         self.time = record.t
         self.hits = record.hits
@@ -190,7 +197,15 @@ class CollisionError(RuntimeError):
 
 @dataclass
 class _Collision:
-    """A detected collision: contact at @t, the robot frozen from @t_free on."""
+    """A detected collision: contact at ``t``, the robot frozen from ``t_free`` on.
+
+    Attributes:
+        t: Sim time of the first colliding check [s].
+        t_free: Sim time of the last collision-free check, where the robot stopped [s].
+        hits: Colliding pairs (arm part, other body).
+        q_stop: Configuration the robot stopped in [rad].
+        q_start: Start of the colliding move [rad].
+    """
 
     t: float
     t_free: float
@@ -278,6 +293,9 @@ class CRS93Sim(CRS93):
     """The CRS93 robot simulated in a Viser scene, with the ctu_crs.CRS93 interface.
 
     Attributes:
+        gripper: The gripper stub (SimGripper).
+        grab_log: grab_image timings on the sim clock (diagnostics): (image time,
+            monitor checked, rendered, planned return, real return) per call.
         viewer: The SceneViewer showing the robot (simulation only).
         command_delay: Delay from a move_to_q call to the start of the move [s].
         send_delay: How long move_to_q blocks [s].
@@ -373,16 +391,16 @@ class CRS93Sim(CRS93):
         return (time.monotonic() - self._t_start) * self._time_scale
 
     def _sleep(self, dt: float) -> None:
-        """Blocks for @dt sim seconds."""
+        """Blocks for ``dt`` sim seconds."""
         if dt > 0:
             time.sleep(dt / self._time_scale)
 
     def _frozen_at(self, t: float) -> bool:
-        """Whether a collision has frozen the robot at sim time @t (call under _lock)."""
+        """Whether a collision has frozen the robot at sim time ``t`` (call under _lock)."""
         return self._collision is not None and t >= self._collision.t_free
 
     def _q_at(self, t: float) -> np.ndarray:
-        """Returns the configuration [rad] at sim time @t (not older than HISTORY)."""
+        """Returns the configuration [rad] at sim time ``t`` (not older than HISTORY)."""
         with self._lock:
             if self._frozen_at(t):
                 return self._collision.q_stop.copy()
@@ -396,7 +414,7 @@ class CRS93Sim(CRS93):
             return q.copy()
 
     def _in_motion_at(self, t: float) -> bool:
-        """Whether a move runs or is queued (also not started yet) at sim time @t."""
+        """Whether a move runs or is queued (also not started yet) at sim time ``t``."""
         with self._lock:
             if self._frozen_at(t):
                 return False
@@ -422,7 +440,7 @@ class CRS93Sim(CRS93):
                 self._acceleration * 1e6 / 256 / irc_per_rad)
 
     def _profile(self, dq: np.ndarray) -> tuple[float, float]:
-        """Times the coordinated move by @dq.
+        """Times the coordinated move by ``dq``.
 
         The slowest joint makes its shortest trapezoidal move; the others are
         scaled to the same profile.
@@ -442,7 +460,7 @@ class CRS93Sim(CRS93):
         return T, min(float(ramp[k]), T / 2)
 
     def _enqueue(self, q: ArrayLike) -> None:
-        """Queues a coordinated move to @q, rounded to IRC like the real command.
+        """Queues a coordinated move to ``q``, rounded to IRC like the real command.
 
         The move is blended into the last queued one if it continues in the same
         direction and that one is not slowing down yet when the command arrives:
@@ -471,7 +489,7 @@ class CRS93Sim(CRS93):
         self._recheck()
 
     def _drop_history(self, now: float) -> None:
-        """Forgets moves that ended more than HISTORY before @now (call under _lock)."""
+        """Forgets moves that ended more than HISTORY before ``now`` (call under _lock)."""
         while self._segments and self._segments[0].t_end < now - HISTORY:
             self._q_rest = self._segments.pop(0).q_to
 
@@ -496,7 +514,7 @@ class CRS93Sim(CRS93):
 
         Only matters when the monitor falls behind the clock (time_scale > 1 or
         a slow computer); gives up after MONITOR_WAIT seconds of wall time, or at
-        sim time @until.
+        sim time ``until``.
 
         Args:
             t: Sim time.
@@ -538,7 +556,7 @@ class CRS93Sim(CRS93):
                                  "'Release' in the viewer first", record)
 
     def _motion_bound(self, t0: float, t1: float) -> tuple[float, float]:
-        """Bounds of the motion between @t0 and @t1.
+        """Bounds of the motion between ``t0`` and ``t1``.
 
         Returns:
             The largest distance any arm or task point can have moved [m] and
@@ -585,8 +603,8 @@ class CRS93Sim(CRS93):
         return max(lo, t + 1e-4)
 
     def _step_is_safe(self, t0: float, t1: float, limit: float) -> bool:
-        """Whether nothing moves more than @limit [m] (and no joint more than
-        MONITOR_JOINT_STEP) between @t0 and @t1."""
+        """Whether nothing moves more than ``limit`` [m] (and no joint more than
+        MONITOR_JOINT_STEP) between ``t0`` and ``t1``."""
         moved, joint = self._motion_bound(t0, t1)
         return moved <= limit and joint <= MONITOR_JOINT_STEP
 
@@ -643,11 +661,11 @@ class CRS93Sim(CRS93):
 
     def _check_scene(self, q: np.ndarray, angle: float,
                      monitor: _MonitorState) -> tuple[list, float]:
-        """Checks the scene in configuration @q at turntable angle @angle.
+        """Checks the scene in configuration ``q`` at turntable angle ``angle``.
 
         Self-collisions only if q changed since the last self check; the cell
         and task groups only if their clearance bound fell below MONITOR_REFRESH
-        (their bounds in @monitor are refreshed then).
+        (their bounds in ``monitor`` are refreshed then).
 
         Returns:
             The colliding pairs (unsorted, maybe repeated) and the clearance [m].
@@ -669,8 +687,8 @@ class CRS93Sim(CRS93):
         return hits, clearance
 
     def _advance_check(self, t: float, clearance: float, bounds: dict) -> None:
-        """Moves _checked from the collision-free time @t to the next check and
-        lowers the clearance @bounds by the motion bound of that step."""
+        """Moves _checked from the collision-free time ``t`` to the next check and
+        lowers the clearance ``bounds`` by the motion bound of that step."""
         # The step may reach beyond the horizon (a change of the motion
         # or the scene rewinds the check anyway); the horizon only
         # decides when to wait for the clock.
@@ -681,7 +699,7 @@ class CRS93Sim(CRS93):
         self._checked = t_next
 
     def _on_collision(self, t: float, hits: list) -> None:
-        """Stops everything at the last collision-free time before @t.
+        """Stops everything at the last collision-free time before ``t``.
 
         Args:
             t: Sim time of the first colliding check.
@@ -764,8 +782,9 @@ class CRS93Sim(CRS93):
         # The camera keeps its timing (the image is camera_delay old when the call
         # returns): the wait for the collision monitor is cut off in time to render.
         # Otherwise, while the arm moves and the monitor lags, the image came back
-        # up to 0.34 s late and the tracker took it for newer than it was
-        # (docs/PLANNER_EXPERIMENTS.md 9.6). A late check only matters at a collision.
+        # up to 0.34 s late and the tracker took it for newer than it was (section 9.6
+        # of the team's notes, Prokop/docs/PLANNER_EXPERIMENTS.md in the repository).
+        # A late check only matters at a collision.
         self._await_checked(t_image, until=t_return - RENDER_RESERVE)
         t_checked = self._now()
         image = renderer.render(self._q_at(t_image), self.viewer.placement,
@@ -873,7 +892,7 @@ class CRS93Sim(CRS93):
         self.wait_for_motion_stop()
 
     def move_to_q(self, q: ArrayLike):
-        """Queues a coordinated move to @q; blocks only for send_delay.
+        """Queues a coordinated move to ``q``; blocks only for send_delay.
 
         The move blends into the queued one if it continues in exactly the same
         joint-space direction (from that move's target), else it starts from
@@ -905,7 +924,7 @@ class CRS93Sim(CRS93):
         return self._in_motion_at(self._round_trip(self.status_delay))
 
     def _round_trip(self, delay: float) -> float:
-        """Blocks for a query round trip of @delay sim seconds.
+        """Blocks for a query round trip of ``delay`` sim seconds.
 
         Raises CollisionError (see _guard) before and after, and waits for the
         collision monitor to have checked the answer's time.
@@ -970,7 +989,7 @@ class CRS93Sim(CRS93):
             time.sleep(1 / RENDER_FPS)
 
     def _status_text(self, q: np.ndarray, now: float) -> str:
-        """Content of the "CRS93 simulation" panel for configuration @q at sim time @now."""
+        """Content of the "CRS93 simulation" panel for configuration ``q`` at sim time ``now``."""
         with self._lock:
             queued = sum(seg.t_end > now for seg in self._segments)
         flange = np.array2string(self.fk(q)[:3, 3], precision=3, suppress_small=True)

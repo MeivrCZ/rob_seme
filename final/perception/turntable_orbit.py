@@ -1,4 +1,13 @@
-"""Estimate the turntable orbit from timestamped ArUco camera images."""
+"""Phase 1 (perception): estimate the turntable's orbit from timestamped ArUco images.
+
+`capture_series` grabs the timed image series, `measure_base` turns one image into a
+`BaseMeasurement` (the base's centre in robot XY at marker height and its yaw), and
+`fit_orbit` fits the turntable model to the series: a constant angular speed from the
+unwrapped yaws (robust, iteratively reweighted least squares), then the axis and the
+base's offset from it as a circle through the positions, using complex numbers for XY
+(a rotation about the axis is a multiplication by a unit complex exponential).
+`draw_orbit` overlays the result on a camera frame for the logs.
+"""
 
 from __future__ import annotations
 
@@ -13,13 +22,19 @@ from perception.aruco_block_detector import ArucoBlockDetector, BlockPose
 from perception.homography import Homography
 from common.contracts import CAMERA_DELAY, BaseMeasurement, TurntableModel
 
-MARKER_HEIGHT_ABOVE_TABLE_M = 0.0646
-MIN_SAMPLES = 4
+MARKER_HEIGHT_ABOVE_TABLE_M = 0.0646  # [m] height of the base's ArUco marker plane above the table
+MIN_SAMPLES = 4  # the fewest measurements (and images) the orbit fit accepts
 
 
 @dataclass(frozen=True)
 class OrbitFit:
-    """Turntable model and residual errors in robot-frame meters and radians."""
+    """The fitted turntable model and its residual errors.
+
+    Attributes:
+        model: The turntable model (zero phase at the last exposure).
+        xy_rmse_m: RMS of the base position residuals in the robot frame [m].
+        yaw_rmse_rad: RMS of the base yaw residuals [rad].
+    """
 
     model: TurntableModel
     xy_rmse_m: float
@@ -47,13 +62,30 @@ def capture_series(
     interval_s: float = 1.0,
     camera_delay_s: float = CAMERA_DELAY,
 ) -> Iterator[tuple[float, np.ndarray]]:
-    """Warm up the camera, then yield frames with monotonic exposure times."""
+    """Warm up the camera, then yield frames with their monotonic exposure times.
+
+    The frames are grabbed on a fixed schedule (@interval_s apart from the first);
+    the exposure time is the grab's return time minus the camera delay.
+
+    Args:
+        grab_image: Returns one camera image.
+        count: Number of frames.
+        interval_s: Time between the frames [s].
+        camera_delay_s: Delay from the exposure to the image's arrival [s].
+
+    Yields:
+        (exposure time on `time.monotonic` [s], image).
+
+    Raises:
+        ValueError: @count below MIN_SAMPLES, or a non-positive / non-finite interval,
+            or a negative / non-finite delay.
+    """
     if count < MIN_SAMPLES:
-        raise ValueError(f"Pro měření dráhy jsou potřeba alespoň {MIN_SAMPLES} snímky.")
+        raise ValueError(f"Measuring the orbit needs at least {MIN_SAMPLES} images.")
     if not np.isfinite(interval_s) or interval_s <= 0:
-        raise ValueError("Interval mezi snímky musí být kladný a konečný.")
+        raise ValueError("The interval between the images must be positive and finite.")
     if not np.isfinite(camera_delay_s) or camera_delay_s < 0:
-        raise ValueError("Zpoždění kamery musí být konečné a nezáporné.")
+        raise ValueError("The camera delay must be finite and non-negative.")
 
     grab_image()  # The first image takes longer to acquire.
     start = time.monotonic()
@@ -65,7 +97,18 @@ def capture_series(
 
 def measure_base(image: np.ndarray, t_capture: float, detector: ArucoBlockDetector,
                  homography: Homography, marker_z: float) -> BaseMeasurement | None:
-    """Detect ArUco markers and measure their base in robot XY."""
+    """Detect the ArUco markers in an image and measure the base in robot XY.
+
+    Args:
+        image: The camera image.
+        t_capture: Its exposure time [s].
+        detector: The ArUco detector.
+        homography: The camera calibration.
+        marker_z: Height of the marker plane in the robot frame [m].
+
+    Returns:
+        The measurement, or None when no marker was detected.
+    """
     pose = detector.detect(image)
     if pose is None:
         return None
@@ -74,7 +117,20 @@ def measure_base(image: np.ndarray, t_capture: float, detector: ArucoBlockDetect
 
 def measure_base_pose(pose: BlockPose, t_capture: float, homography: Homography,
                       marker_z: float) -> BaseMeasurement:
-    """Map a detected base center and the direction of its x axis to robot XY."""
+    """Map a detected base centre and the direction of its x axis to robot XY.
+
+    With both markers the centre is the mean of their corners mapped to the marker
+    plane; with one, the detector's image-space centre estimate is mapped.
+
+    Args:
+        pose: The detection.
+        t_capture: Its exposure time [s].
+        homography: The camera calibration.
+        marker_z: Height of the marker plane in the robot frame [m].
+
+    Returns:
+        The base's centre [m] and yaw [rad] in the robot frame.
+    """
     markers = np.array([
         [homography.pixel_to_robot(float(u), float(v), marker_z) for u, v in corners]
         for corners in pose.corners_by_id.values()
@@ -92,7 +148,17 @@ def measure_base_pose(pose: BlockPose, t_capture: float, homography: Homography,
 
 def _robust_fit(design: np.ndarray, values: np.ndarray, weights: np.ndarray,
                 noise_floor: float) -> np.ndarray:
-    """Iteratively reweighted (Huber-like) weighted least squares; returns the coefficients."""
+    """Solve a weighted least-squares problem robustly (5 Huber-like reweightings).
+
+    Args:
+        design: Design matrix (N, k), real or complex.
+        values: Observations (N,).
+        weights: Prior weights of the observations (N,).
+        noise_floor: Lower bound of the residual scale (same units as @values).
+
+    Returns:
+        The coefficients (k,).
+    """
     weights_sqrt = np.sqrt(weights)
     for _ in range(5):
         result = np.linalg.lstsq(design * weights_sqrt[:, None], values * weights_sqrt,
@@ -105,7 +171,15 @@ def _robust_fit(design: np.ndarray, values: np.ndarray, weights: np.ndarray,
 
 @dataclass(frozen=True)
 class _OrbitSamples:
-    """Measurements sorted by time, as arrays; dt is relative to the last exposure t_ref."""
+    """Measurements sorted by time, as arrays.
+
+    Attributes:
+        t_ref: The last exposure time [s].
+        dt: Exposure times relative to @t_ref (all <= 0) [s].
+        xy: Base positions (N, 2) [m].
+        yaw: Base yaws (N,) [rad].
+        weights: 1 for two-marker detections, 0.25 for one marker.
+    """
 
     t_ref: float
     dt: np.ndarray
@@ -124,13 +198,22 @@ def _orbit_samples(measurements: Sequence[BaseMeasurement]) -> _OrbitSamples:
     if (xy.shape != (len(dt), 2) or not np.isfinite(xy).all()
             or not np.isfinite(yaw).all() or not np.isfinite(dt).all()
             or np.any(np.diff(dt) <= 0)):
-        raise ValueError("Měření vyžadují konečné souřadnice a různé časy pořízení.")
+        raise ValueError("The measurements need finite coordinates and distinct capture times.")
     weights = np.array([1.0 if sample.n_markers == 2 else 0.25 for sample in ordered])
     return _OrbitSamples(t_ref, dt, xy, yaw, weights)
 
 
 def _fit_yaw(dt: np.ndarray, yaw: np.ndarray, weights: np.ndarray):
-    """Unwrap the yaw observations and fit yaw(dt) = yaw_ref + omega * dt; returns (yaw_ref, omega)."""
+    """Unwrap the yaw observations and fit yaw(dt) = yaw_ref + omega * dt.
+
+    Args:
+        dt: Exposure times relative to the last one [s].
+        yaw: Measured yaws [rad].
+        weights: Weights of the measurements.
+
+    Returns:
+        (yaw_ref [rad], signed omega [rad/s]).
+    """
     # A provisional rate aligns the yaw observations before removing angular
     # wrapping. The median is insensitive to an isolated bad observation.
     yaw_steps = np.angle(np.exp(1j * np.diff(yaw)))
@@ -144,9 +227,18 @@ def _fit_yaw(dt: np.ndarray, yaw: np.ndarray, weights: np.ndarray):
 
 
 def _fit_circle(dt: np.ndarray, positions: np.ndarray, weights: np.ndarray, omega):
-    """Fit the axis and the base offset (complex XY) of the orbit; returns (design, axis, offset).
+    """Fit the axis and the base offset of the orbit, both as complex XY.
 
     A base too close to the axis to resolve its offset gets offset 0.
+
+    Args:
+        dt: Exposure times relative to the last one [s].
+        positions: Measured base positions as complex numbers x + iy [m].
+        weights: Weights of the measurements.
+        omega: Signed angular speed [rad/s].
+
+    Returns:
+        (design matrix, axis [m], offset at dt = 0 [m]).
     """
     # Complex numbers represent XY pairs. A unit complex exponential rotates
     # the fitted offset about the fixed axis in the plane of the turntable.
@@ -162,19 +254,30 @@ def _fit_circle(dt: np.ndarray, positions: np.ndarray, weights: np.ndarray, omeg
 
 
 def fit_orbit(measurements: Sequence[BaseMeasurement]) -> OrbitFit:
-    """Fit constant angular speed and a circle through the timed base positions.
+    """Fit a constant angular speed and a circle through the timed base positions.
 
-    Motion is resolved when consecutive valid samples differ by less than half
-    a revolution. The last exposure defines zero phase for the returned model.
+    The motion is resolved when consecutive samples differ by less than half a
+    revolution. The last exposure defines zero phase of the returned model.
+
+    Args:
+        measurements: The base measurements (any order).
+
+    Returns:
+        The model and its residuals.
+
+    Raises:
+        ValueError: Fewer than MIN_SAMPLES measurements, invalid measurements, or a
+            turntable that turned by less than 20 deg over the series.
     """
     if len(measurements) < MIN_SAMPLES:
-        raise ValueError(f"Pro odhad dráhy jsou potřeba alespoň {MIN_SAMPLES} detekce.")
+        raise ValueError(f"Estimating the orbit needs at least {MIN_SAMPLES} detections.")
 
     samples = _orbit_samples(measurements)
     dt, yaw = samples.dt, samples.yaw
     yaw_ref, omega = _fit_yaw(dt, yaw, samples.weights)
     if abs(omega * dt[0]) < np.deg2rad(20):
-        raise ValueError("Točna se otočila o méně než 20°. Zapni Spin nebo prodluž měření.")
+        raise ValueError("The turntable turned by less than 20 deg. Switch Spin on or "
+                         "measure for longer.")
 
     positions = samples.xy[:, 0] + 1j * samples.xy[:, 1]
     design, axis, offset = _fit_circle(dt, positions, samples.weights, omega)
@@ -196,7 +299,18 @@ def fit_orbit(measurements: Sequence[BaseMeasurement]) -> OrbitFit:
 
 def draw_orbit(image: np.ndarray, fit: OrbitFit, measurements: Sequence[BaseMeasurement],
                homography: Homography, marker_z: float) -> np.ndarray:
-    """Overlay the fitted circle, measured centers and axis on a camera frame."""
+    """Overlay the fitted circle, the measured centres and the axis on a camera frame.
+
+    Args:
+        image: The camera frame (BGR).
+        fit: The orbit fit.
+        measurements: The measurements behind it.
+        homography: The camera calibration.
+        marker_z: Height of the marker plane in the robot frame [m].
+
+    Returns:
+        A copy of the frame with the overlay.
+    """
     def project(xy: np.ndarray) -> tuple[int, int]:
         """Robot XY at marker height -> rounded image pixel."""
         u, v = homography.robot_to_pixel(*xy, marker_z)

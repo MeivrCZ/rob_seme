@@ -1,6 +1,7 @@
 """Joint-space RRT between two configurations, with time-aware edges, and shortcutting.
 
-Lab 6 (RRT + random shortcut), with time: the puzzle may spin, so an edge is
+Phase 2 (planning): the moves between checkpoints of the planner for a stopped
+turntable (planning.static_planner). The course's lab 6 (RRT + random shortcut), with time: the puzzle may spin, so an edge is
 collision free only at the time the robot drives it. Every tree node carries
 its arrival time from the root (the robot stops at every waypoint: the moves
 are straight in joint space and queued; a bend in the path is a stop), and an
@@ -37,13 +38,13 @@ import numpy as np
 STEP = np.deg2rad(20.0)  # rad, largest joint change of one extension
 GOAL_BIAS = 0.2  # share of samples that are the goal
 BOX_MARGINS = np.deg2rad([40.0, 90.0, 180.0])  # rad, sampling boxes tried in turn
-MAX_NODES = 400
+MAX_NODES = 400  # tree nodes per sampling box
 TIME_LIMIT = 5.0  # s, per call of rrt
-SHORTCUT_TRIES = 30
+SHORTCUT_TRIES = 30  # random shortcut attempts per path
 GOAL_EVERY = 25  # nodes between tries from the closest node
 
-EdgeFree = Callable[[np.ndarray, np.ndarray, float], bool]
-NodeFree = Callable[[np.ndarray, float], bool]
+EdgeFree = Callable[[np.ndarray, np.ndarray, float], bool]  # (q_from, q_to, t_start) -> free
+NodeFree = Callable[[np.ndarray, float], bool]  # (q, t) -> free
 
 
 def rrt(q_start: np.ndarray, q_goal: np.ndarray, lower: np.ndarray, upper: np.ndarray,
@@ -51,7 +52,10 @@ def rrt(q_start: np.ndarray, q_goal: np.ndarray, lower: np.ndarray, upper: np.nd
         t0: float = 0.0, rng: np.random.Generator | None = None,
         max_nodes: int = MAX_NODES, margins=BOX_MARGINS, node_free: NodeFree | None = None,
         time_limit: float = TIME_LIMIT, stats: dict | None = None) -> list[np.ndarray] | None:
-    """Path of waypoints from q_start to q_goal with free edges, or None.
+    """Finds a path of waypoints from q_start to q_goal with free edges.
+
+    The straight move is tried first; then a lazy tree per sampling box (see the
+    module docstring).
 
     Args:
         q_start, q_goal: Configurations [rad].
@@ -67,7 +71,8 @@ def rrt(q_start: np.ndarray, q_goal: np.ndarray, lower: np.ndarray, upper: np.nd
         stats: Filled with "nodes", "edges" (checked), "seconds".
 
     Returns:
-        The waypoints, q_start first and q_goal last.
+        The waypoints, q_start first and q_goal last; None if nothing was found
+        within the boxes and the time limit.
     """
     import time as _time
     rng = rng or np.random.default_rng()
@@ -100,7 +105,19 @@ def rrt(q_start: np.ndarray, q_goal: np.ndarray, lower: np.ndarray, upper: np.nd
 
 def _grow(q_start, q_goal, lo, hi, duration, edge_free, node_free, t0, rng, max_nodes,
           deadline, stats):
-    """One lazy tree in the sampling box [lo, hi] (see rrt)."""
+    """Grows one lazy tree in the sampling box [lo, hi] (see rrt).
+
+    Args:
+        q_start, q_goal: Configurations [rad].
+        lo, hi: The sampling box [rad].
+        duration, edge_free, node_free, t0, rng, max_nodes: As in rrt (edge_free
+            already counted).
+        deadline: Give up at this time [s, time.monotonic()].
+        stats: Its "nodes" count is increased.
+
+    Returns:
+        The waypoints from q_start to q_goal, or None.
+    """
     import time as _time
     nodes, parents, times, dead = [q_start], [-1], [t0], [False]
     verified: set[int] = {0}  # nodes whose edge from the parent is checked free
@@ -165,7 +182,13 @@ def _grow(q_start, q_goal, lo, hi, duration, edge_free, node_free, t0, rng, max_
 
 def path_times(path: list[np.ndarray], duration: Callable[[np.ndarray, np.ndarray], float],
                t0: float = 0.0) -> list[float]:
-    """Arrival time at every waypoint, stopping at each [s]."""
+    """Returns the arrival time at every waypoint, the robot stopping at each [s].
+
+    Args:
+        path: The waypoints [rad].
+        duration: Time of the straight move between two configurations [s].
+        t0: Time at the first waypoint [s].
+    """
     times = [t0]
     for a, b in zip(path, path[1:]):
         times.append(times[-1] + duration(a, b))
@@ -175,7 +198,15 @@ def path_times(path: list[np.ndarray], duration: Callable[[np.ndarray, np.ndarra
 def shortcut(path: list[np.ndarray], duration: Callable[[np.ndarray, np.ndarray], float],
              edge_free: EdgeFree, t0: float = 0.0, rng: np.random.Generator | None = None,
              tries: int = SHORTCUT_TRIES) -> list[np.ndarray]:
-    """Random shortcuts: waypoints i < j joined straight where the edge is free.
+    """Shortens a path by random shortcuts: waypoints i < j joined straight where free.
+
+    Args:
+        path: The waypoints [rad].
+        duration: Time of the straight move between two configurations [s].
+        edge_free: Whether the straight move q_from -> q_to started at time t is free.
+        t0: Time at the first waypoint [s].
+        rng: Random numbers.
+        tries: Pairs tried.
 
     Returns:
         The shorter path (same start and end).

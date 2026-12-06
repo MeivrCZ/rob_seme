@@ -1,5 +1,8 @@
-"""Task models and random placement: the turntable on the table, the base with the
-puzzle on the turntable.
+"""Task models and random placement: the turntable on the table, the base with the puzzle on it.
+
+Shared by the simulator (it places the task), run_solver.py (random placements by
+seed), the soft collision model and the tests. TaskScene loads the URDFs of the task
+and of the robot in q_home and checks a placement against the rules below.
 
 Placement rules (assignment + team decisions):
 
@@ -15,7 +18,7 @@ Placement rules (assignment + team decisions):
   centre in the work area seen by the camera.
 
 All frames are in the ctu_crs robot base frame [m]. The cell geometry (table,
-cage, work area) is defined in cell.py and re-exported here.
+cage, work area) is defined in common.cell and re-exported here.
 """
 
 from __future__ import annotations
@@ -29,9 +32,9 @@ import yourdfpy
 from common.cell import CAGE_XY, TABLE_Z, WORK_AREA_XY, in_cage  # noqa: F401 (re-exported)
 from ctu_crs import CRS93
 
-from common.paths import MODELS  # noqa: E402  (URDFs and their meshes)
+from common.paths import MODELS  # noqa: E402  (URDFs and their meshes; re-exported)
 
-# Table, cage and work area (the part the camera sees): see cell.py. Random
+# Table, cage and work area (the part the camera sees): see common.cell. Random
 # placement puts the turntable inside the cage, the viable placement in the work
 # area (random_placement(rng, WORK_AREA_XY)).
 MIN_CLEARANCE = 0.01  # m, to the robot in q_home
@@ -47,13 +50,14 @@ FOAM_DENSITY = 30.0  # kg/m^3, ASSUMED (PU foam)
 PRINT_DENSITY = 1270.0 * 0.5  # kg/m^3
 MAGNET_MASS = 7500.0 * np.pi * 0.005**2 * 0.003  # kg, one magnet
 MAGNETS_XY = np.array([[-0.015, 0.0], [0.0, -0.015], [0.015, 0.0]])  # base frame
-TASK_PUZZLE = "puzzle_D"
-# Nominal hoop pose in the adapter_front frame (see view_models.py).
+TASK_PUZZLE = "puzzle_D"  # the puzzle's URDF name (variant D)
+# Nominal hoop pose in the adapter_front frame: the identity, the hoop URDF's base link
+# is modelled at the adapter's front face (the viewer shows it, simulation/viewer.py).
 HOOP_MOUNT = np.eye(4)
 
 
 def load_urdf(path: Path) -> yourdfpy.URDF:
-    """Loads a URDF with its visual and collision meshes.
+    """Load a URDF with its visual and collision meshes.
 
     Mesh paths in the URDFs are relative ("meshes/x.stl") and resolved against the
     URDF's own directory.
@@ -71,7 +75,7 @@ def load_urdf(path: Path) -> yourdfpy.URDF:
 
 def collision_meshes(urdf: yourdfpy.URDF, T_world: np.ndarray = np.eye(4)
                      ) -> list[trimesh.Trimesh]:
-    """Collision meshes of a URDF in its current configuration.
+    """Return the collision meshes of a URDF in its current configuration.
 
     Args:
         urdf: The model (loaded with load_urdf).
@@ -89,7 +93,7 @@ def collision_meshes(urdf: yourdfpy.URDF, T_world: np.ndarray = np.eye(4)
 
 
 def yaw_matrix(x: float, y: float, z: float, yaw: float) -> np.ndarray:
-    """Builds a transform from a translation and a rotation about z.
+    """Build a transform from a translation and a rotation about z.
 
     Args:
         x: Translation x [m].
@@ -120,11 +124,11 @@ class Placement:
     base_yaw: float
 
     def turntable_T(self) -> np.ndarray:
-        """Returns the pose of the turntable origin (bottom centre) on the table."""
+        """Return the pose of the turntable origin (bottom centre) on the table."""
         return yaw_matrix(*self.turntable_xy, TABLE_Z, 0.0)
 
     def base_T_top(self) -> np.ndarray:
-        """Returns the pose of the base in the turntable top frame (on its foam)."""
+        """Return the pose of the base in the turntable top frame (on its foam)."""
         return yaw_matrix(*self.base_xy, BASE_FOAM, self.base_yaw)
 
 
@@ -143,7 +147,7 @@ class TaskScene:
     """
 
     def __init__(self) -> None:
-        """Loads the models."""
+        """Load the models and compute the centre of mass and the robot in q_home."""
         self.turntable = load_urdf(MODELS / "turntable.urdf")
         self.base = load_urdf(MODELS / "base.urdf")
         self.puzzle = load_urdf(MODELS / f"{TASK_PUZZLE}.urdf")
@@ -155,7 +159,7 @@ class TaskScene:
         self.robot_home = _robot_home_manager()
 
     def _com_xy(self) -> np.ndarray:
-        """Computes the centre of mass of base + puzzle + magnets.
+        """Compute the centre of mass of base + puzzle + magnets.
 
         Returns:
             Its xy in the base frame [m].
@@ -163,16 +167,16 @@ class TaskScene:
         parts = [(m, np.eye(4)) for m in collision_meshes(self.base)]
         parts += [(m, self.T_mount) for m in collision_meshes(self.puzzle)]
         masses, coms = [], []
-        for m, T in parts:
-            foam = m.bounds[1, 2] <= 1e-9  # the only part below the base plate
-            masses.append((FOAM_DENSITY if foam else PRINT_DENSITY) * m.volume)
-            coms.append(trimesh.transform_points([m.center_mass], T)[0, :2])
+        for mesh, T in parts:
+            foam = mesh.bounds[1, 2] <= 1e-9  # the only part below the base plate
+            masses.append((FOAM_DENSITY if foam else PRINT_DENSITY) * mesh.volume)
+            coms.append(trimesh.transform_points([mesh.center_mass], T)[0, :2])
         masses += [2 * MAGNET_MASS] * len(MAGNETS_XY)  # base + puzzle magnet pairs
         coms += list(MAGNETS_XY)
         return np.average(coms, axis=0, weights=masses)
 
     def stability_margin(self, p: Placement) -> float:
-        """Tip-over margin of a placement.
+        """Return the tip-over margin of a placement.
 
         Args:
             p: The placement.
@@ -189,7 +193,7 @@ class TaskScene:
         return min(to_square, to_disc)
 
     def task_meshes(self, p: Placement) -> list[trimesh.Trimesh]:
-        """Collision meshes of the turntable, base and puzzle.
+        """Return the collision meshes of the turntable, base and puzzle.
 
         Args:
             p: The placement.
@@ -204,7 +208,7 @@ class TaskScene:
                 + collision_meshes(self.puzzle, T_base @ self.T_mount))
 
     def swept_task_mesh(self, p: Placement, dz: float = 0.002) -> trimesh.Trimesh:
-        """Volume swept by the turntable, base and puzzle during a full turn.
+        """Return the volume swept by the turntable, base and puzzle during a full turn.
 
         A solid of revolution of the largest radius from the turntable axis per
         height slab (sampled on the surfaces, padded by the slab height).
@@ -233,7 +237,7 @@ class TaskScene:
         return swept.apply_transform(T_tt)
 
     def clearance_to_robot(self, p: Placement) -> float:
-        """Clearance of the spinning task to the robot in q_home.
+        """Return the clearance of the spinning task to the robot in q_home.
 
         Args:
             p: The placement.
@@ -247,7 +251,7 @@ class TaskScene:
 
     def random_placement(self, rng: np.random.Generator, area: np.ndarray = CAGE_XY,
                          max_tries: int = 1000) -> Placement:
-        """Draws a uniformly random placement satisfying the rules of the module.
+        """Draw a uniformly random placement satisfying the rules of the module.
 
         Args:
             rng: Random generator.
@@ -271,14 +275,14 @@ class TaskScene:
         raise RuntimeError(f"no valid placement found in {max_tries} tries")
 
     def _satisfies_rules(self, p: Placement) -> bool:
-        """Whether a placement keeps the rules of the module (cage, tip-over, clearance)."""
+        """Return whether a placement keeps the rules of the module (cage, tip-over, clearance)."""
         return bool(in_cage(p.turntable_xy, self.turntable_radius)
                     and self.stability_margin(p) >= STABILITY_MARGIN
                     and self.clearance_to_robot(p) >= MIN_CLEARANCE)
 
 
 def _robot_home_manager() -> trimesh.collision.CollisionManager:
-    """Collision manager of the robot and the hoop at its nominal mount, in q_home."""
+    """Build the collision manager of the robot and the hoop at its nominal mount, in q_home."""
     robot = load_urdf(MODELS / "crs93.urdf")
     robot.update_cfg(CRS93(tty_dev=None).q_home)
     hoop = load_urdf(MODELS / "hoop.urdf")
@@ -290,7 +294,7 @@ def _robot_home_manager() -> trimesh.collision.CollisionManager:
 
 
 def _slab_max_radii(pts: np.ndarray, dz: float) -> tuple[np.ndarray, np.ndarray]:
-    """Largest distance of points from the z axis per height slab.
+    """Return the largest distance of points from the z axis per height slab.
 
     Args:
         pts: Points (N, 3), the turntable frame [m].
@@ -308,7 +312,15 @@ def _slab_max_radii(pts: np.ndarray, dz: float) -> tuple[np.ndarray, np.ndarray]
 
 
 def _staircase_profile(edges: np.ndarray, r_max: np.ndarray) -> list[list[float]]:
-    """Closed (r, z) staircase profile of slab radii, with points only at the steps."""
+    """Build the closed (r, z) staircase profile of slab radii, with points only at the steps.
+
+    Args:
+        edges: The slab edges in z [m], one more than ``r_max``.
+        r_max: The radius of each slab [m].
+
+    Returns:
+        The profile's points [r, z] [m], starting and ending on the axis.
+    """
     profile = [[0.0, edges[0]]]
     for i, rm in enumerate(r_max):
         if i == 0 or rm != r_max[i - 1]:
@@ -320,7 +332,7 @@ def _staircase_profile(edges: np.ndarray, r_max: np.ndarray) -> list[list[float]
 
 
 def _draw_placement(rng: np.random.Generator, area: np.ndarray, reach: float) -> Placement:
-    """One uniformly random placement (not checked against the rules).
+    """Draw one uniformly random placement (not checked against the rules).
 
     Args:
         rng: Random generator.

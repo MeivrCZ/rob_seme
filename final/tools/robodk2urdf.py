@@ -1,9 +1,14 @@
-"""Converts the RoboDK robot file CRS-A465.robot into crs93.urdf and STL meshes.
+"""Offline tool: convert the RoboDK robot file CRS-A465.robot into crs93.urdf and STL meshes.
 
 Usage:
     From the repo root::
 
         uv run final/tools/robodk2urdf.py
+
+    Reads final/models/CRS-A465.robot, writes final/models/crs93.urdf and the link
+    meshes final/models/meshes/crs93/link*.stl (visual per submesh, plus a watertight
+    collision mesh per link, rebuilt with `tools.mesh_repair` where RoboDK's mesh has
+    holes), then verifies the URDF against ctu_crs (asserts on failure).
 
 Kinematics are taken from ctu_crs (the driver of the real CRS93), so that the URDF
 joint values are exactly the q used by robot.move_to_q() and the URDF "flange" frame
@@ -70,7 +75,7 @@ EXPECTED_THETA = np.array([0, -np.pi / 2, -np.pi / 2, 0, 0, np.pi])
 
 
 def read_robodk(path: Path) -> tuple[np.ndarray, np.ndarray, list[list[tuple]]]:
-    """Reads a RoboDK .robot file (format in the module doc).
+    """Read a RoboDK .robot file (format in the module doc).
 
     Args:
         path: The .robot file.
@@ -104,7 +109,7 @@ def read_robodk(path: Path) -> tuple[np.ndarray, np.ndarray, list[list[tuple]]]:
 
 
 def _read_body(data: bytes, p: int) -> tuple[list[tuple], int]:
-    """Reads one body's submeshes from the decompressed .robot data.
+    """Read one body's submeshes from the decompressed .robot data.
 
     Args:
         data: The decompressed file.
@@ -129,7 +134,7 @@ def _read_body(data: bytes, p: int) -> tuple[list[tuple], int]:
 
 
 def ctu_dhm(robot: CRS93, rdk_dhm: np.ndarray) -> np.ndarray:
-    """Replaces the link lengths of the RoboDK DH table by those of ctu_crs.
+    """Replace the link lengths of the RoboDK DH table by those of ctu_crs.
 
     Args:
         robot: The ctu_crs robot.
@@ -145,14 +150,14 @@ def ctu_dhm(robot: CRS93, rdk_dhm: np.ndarray) -> np.ndarray:
 
 
 def fmt(v) -> str:
-    """Formats numbers for a URDF attribute ("x y z")."""
+    """Format the numbers @v for a URDF attribute ("x y z", 12 significant digits)."""
     return " ".join(f"{x:.12g}" for x in v)
 
 
 def write_urdf(dhm: np.ndarray, q_min: np.ndarray, q_max: np.ndarray,
                mesh_files: list[list[tuple[str, tuple]]], collision_files: list[str]
                ) -> str:
-    """Builds the URDF text of the robot with its adapter.
+    """Build the URDF text of the robot with its adapter.
 
     Args:
         dhm: Modified DH table [m, rad] (ctu_crs link lengths).
@@ -184,7 +189,7 @@ def write_urdf(dhm: np.ndarray, q_min: np.ndarray, q_max: np.ndarray,
 
 
 def _material_names(mesh_files: list[list[tuple[str, tuple]]]) -> dict[tuple, str]:
-    """Material name per distinct rgba colour, numbered in the order of first use."""
+    """Return a material name per distinct rgba colour, numbered in the order of first use."""
     materials = {}
     for subs in mesh_files:
         for _, rgba in subs:
@@ -195,7 +200,7 @@ def _material_names(mesh_files: list[list[tuple[str, tuple]]]) -> dict[tuple, st
 def _link_lines(dhm: np.ndarray, names: list[str],
                 mesh_files: list[list[tuple[str, tuple]]], collision_files: list[str],
                 materials: dict[tuple, str]) -> list[str]:
-    """URDF lines of the base and arm links with their visual and collision meshes.
+    """Build the URDF lines of the base and arm links with their visual and collision meshes.
 
     Args:
         dhm: Modified DH table [m, rad] (ctu_crs link lengths).
@@ -239,7 +244,7 @@ def _link_lines(dhm: np.ndarray, names: list[str],
 
 def _joint_lines(dhm: np.ndarray, names: list[str], q_min: np.ndarray,
                  q_max: np.ndarray) -> tuple[list[str], float]:
-    """URDF lines of the six revolute joints.
+    """Build the URDF lines of the six revolute joints.
 
     Args:
         dhm: Modified DH table [m, rad] (ctu_crs link lengths).
@@ -280,7 +285,7 @@ def _joint_lines(dhm: np.ndarray, names: list[str], q_min: np.ndarray,
 
 
 def _flange_and_adapter_lines(prev_d: float) -> list[str]:
-    """URDF lines of the flange, the CRS adapter and its front face, closing the robot.
+    """Build the URDF lines of the flange, the CRS adapter and its front face, closing the robot.
 
     Args:
         prev_d: The d of joint 6 [m] (the flange's offset from link6).
@@ -326,7 +331,10 @@ def _flange_and_adapter_lines(prev_d: float) -> list[str]:
 
 
 def main() -> None:
-    """Writes the meshes and the URDF, then verifies them against ctu_crs."""
+    """Write the meshes and the URDF, then verify them against ctu_crs."""
+    argparse.ArgumentParser(description=__doc__,
+                            formatter_class=argparse.RawDescriptionHelpFormatter
+                            ).parse_args()
     rdk_dhm, limits_deg, bodies = read_robodk(SRC)
     assert np.allclose(rdk_dhm[:, 0], EXPECTED_ALPHA), rdk_dhm
     assert np.allclose(rdk_dhm[:, 2], EXPECTED_THETA), rdk_dhm
@@ -355,7 +363,12 @@ def main() -> None:
 
 
 def _watertight_mesh(i: int, tris: np.ndarray) -> trimesh.Trimesh:
-    """A submesh of body @i as a mesh, rebuilt into a closed solid if it has holes."""
+    """Build a submesh of body @i from its triangles @tris [m], rebuilt into a closed solid if it has holes.
+
+    Raises:
+        AssertionError: The rebuilt solid is not watertight or deviates from the original
+            (surface outside by >= 1 mm or >= 1 % swallowed).
+    """
     m = trimesh.Trimesh(**trimesh.triangles.to_kwargs(tris))
     m.merge_vertices()
     if not m.is_watertight:
@@ -371,7 +384,7 @@ def _watertight_mesh(i: int, tris: np.ndarray) -> trimesh.Trimesh:
 
 def _export_body(i: int, subs: list[tuple], rel: Path
                  ) -> tuple[list[tuple[str, tuple]], list[trimesh.Trimesh]]:
-    """Writes the STL meshes of body @i: one per submesh, plus their union if several.
+    """Write the STL meshes of body @i: one per submesh, plus their union if several.
 
     Args:
         i: Body index (0 = base).
@@ -395,7 +408,7 @@ def _export_body(i: int, subs: list[tuple], rel: Path
 
 
 def verify(robot: CRS93) -> None:
-    """Checks the written URDF against ctu_crs.
+    """Check the written URDF against ctu_crs.
 
     The URDF flange must equal ctu_crs fk for random configurations, and in
     q_home the adapter must be turned as ADAPTER_TURN says.
@@ -432,7 +445,4 @@ def verify(robot: CRS93) -> None:
 
 
 if __name__ == "__main__":
-    argparse.ArgumentParser(description=__doc__,
-                            formatter_class=argparse.RawDescriptionHelpFormatter
-                            ).parse_args()
     main()

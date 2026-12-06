@@ -1,6 +1,6 @@
-"""Analyzes the motion logs of lab/log_motion.py (experiments E5, E6).
+"""Analyze the motion logs of lab/log_motion.py (experiments E5, E6).
 
-Fits each move with a trapezoidal profile (motion start, joint speed,
+Lab tools (offline, on the logs in final/results/motion_logs/real/). Fits each move with a trapezoidal profile (motion start, joint speed,
 acceleration), extracts the delays of the serial line and, with --sim, runs the
 same tests in CRS93Sim for comparison.
 
@@ -23,13 +23,13 @@ from scipy.optimize import least_squares
 if __package__ in (None, ""):  # run as a file: final/ on the import path (its packages)
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import paths  # noqa: E402
-LOGS = paths.MOTION_LOGS / "real"
-MOVING = 1.0  # deg/s, a joint counts as moving above this speed
-GAP = 0.3  # s, a pause this long ends the out leg of a test
+LOGS = paths.MOTION_LOGS / "real"  # the real robot's logs (log_motion.py --real)
+MOVING = 1.0  # [deg/s] a joint counts as moving above this speed
+GAP = 0.3  # [s] a pause this long ends the out leg of a test
 
 
 def load_log(path: Path) -> np.ndarray:
-    """Loads a log_motion CSV.
+    """Load a log_motion CSV.
 
     Args:
         path: The CSV file.
@@ -41,7 +41,7 @@ def load_log(path: Path) -> np.ndarray:
 
 
 def trapezoid(t: np.ndarray, t0: float, v: float, a: float, d: float) -> np.ndarray:
-    """Position along a trapezoidal (or triangular) move from rest to rest.
+    """Compute the position along a trapezoidal (or triangular) move from rest to rest.
 
     Args:
         t: Times [s].
@@ -66,14 +66,14 @@ def trapezoid(t: np.ndarray, t0: float, v: float, a: float, d: float) -> np.ndar
 
 
 def fit_first_move(log: np.ndarray, joint: int) -> dict:
-    """Fits the first move of a joint (from rest to its farthest point) with a trapezoid.
+    """Fit the first move of a joint (from rest to its farthest point) with a trapezoid.
 
     Args:
         log: Rows from load_log.
         joint: Joint index (0-based).
 
     Returns:
-        start_s (motion start after the first move_to_q), speed_deg_s,
+        start_s (motion start after the first move_to_q) [s], speed_deg_s,
         accel_deg_s2 and rms_deg of the fit.
     """
     t, q = log[:, 0], log[:, 1 + joint]
@@ -89,7 +89,7 @@ def fit_first_move(log: np.ndarray, joint: int) -> dict:
 
 
 def out_leg(log: np.ndarray, joints: list[int]) -> dict:
-    """Times the out leg of a test (until the first pause longer than GAP).
+    """Time the out leg of a test (until the first pause longer than GAP).
 
     Args:
         log: Rows from load_log.
@@ -115,14 +115,14 @@ def out_leg(log: np.ndarray, joints: list[int]) -> dict:
 
 
 def delays(logs: dict[str, np.ndarray]) -> dict:
-    """Delays of the serial line from all logs.
+    """Estimate the delays of the serial line from all logs.
 
     Args:
         logs: Logs by test name.
 
     Returns:
         get_q_s (median round trip), loop_s (median sample period; one get_q
-        plus one in_motion per sample) and in_motion_s (their difference).
+        plus one in_motion per sample) and in_motion_s (their difference) [s].
     """
     get_q = np.median(np.concatenate([log[:, 7] for log in logs.values()]))
     loop = np.median(np.concatenate([np.diff(log[:, 0]) for log in logs.values()]))
@@ -138,7 +138,7 @@ JOINTS = {"j1_30_speed025": [0], "j1_30_speed050": [0], "j6_90_speed050": [5],
 
 
 def report(logs: dict[str, np.ndarray], title: str) -> None:
-    """Prints the fits, the out legs and the delays of a set of logs.
+    """Print the fits, the out legs and the delays of a set of logs.
 
     Args:
         logs: Logs by test name.
@@ -165,7 +165,7 @@ def report(logs: dict[str, np.ndarray], title: str) -> None:
 
 
 def run_in_sim(names: list[str]) -> dict[str, np.ndarray]:
-    """Runs the named log_motion tests in CRS93Sim (default delays).
+    """Run the named log_motion tests in CRS93Sim (default delays, viewer port 8123).
 
     Args:
         names: Test names (log_motion.TESTS).
@@ -181,7 +181,7 @@ def run_in_sim(names: list[str]) -> dict[str, np.ndarray]:
 
 
 def main() -> None:
-    """Analyzes the real logs and, with --sim, the same tests in the simulation."""
+    """Analyze the real logs and, with --sim, the same tests in the simulator."""
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--sim", action="store_true",

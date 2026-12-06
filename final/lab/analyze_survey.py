@@ -1,15 +1,16 @@
-"""Compares the hoop in a camera survey image with the camera model (experiment E8).
+"""Compare the hoop in a camera survey image with the camera model (experiment E8).
 
-Finds the blue ring of the hoop in survey.png, compares its centre and size
+Lab tools (offline, on a lab/camera_survey.py folder). Finds the blue ring of the hoop in survey.png, compares its centre and size
 with the projection of the hoop placed by the robot in the survey pose, and
 converts the offset into a correction of the camera position.
 
 Usage:
     From the repo root::
 
-        uv run final/lab/analyze_survey.py [experiments/camera_survey/<date-time>]
+        uv run final/lab/analyze_survey.py [final/results/camera_survey/<date-time>]
 
-    Default: the newest survey with a survey.png.
+    Default: the newest survey with a survey.png. Prints the comparison; writes nothing.
+    find_ring is also the calibration's fallback ring detector (lab/lab_check.py).
 """
 
 from __future__ import annotations
@@ -28,13 +29,13 @@ SURVEYS = paths.CAMERA_SURVEYS
 # Blue core of the hoop in HSV (OpenCV ranges) and its mean diameter [m]
 # (inner 62.4 mm, outer 67.2 mm).
 BLUE_LOW, BLUE_HIGH = (95, 80, 30), (130, 255, 200)
-RING_DIAMETER = 0.0648
+RING_DIAMETER = 0.0648  # [m]
 SEARCH_RADIUS = 400  # px around the predicted centre where the ring is searched
 MIN_PIXELS = 2000  # a blue region at least this large can be the ring
 
 
 def find_ring(image: np.ndarray, near: np.ndarray) -> tuple[np.ndarray, float]:
-    """Fits an ellipse to the blue ring of the hoop.
+    """Fit an ellipse to the blue ring of the hoop.
 
     The ring is the connected blue region whose centre lies nearest to @near
     (within SEARCH_RADIUS); other blue regions (the stickers, the triangle on the
@@ -42,10 +43,10 @@ def find_ring(image: np.ndarray, near: np.ndarray) -> tuple[np.ndarray, float]:
 
     Args:
         image: BGR image.
-        near: Pixel (u, v) near the ring centre (the model prediction).
+        near: Pixel (u, v) [px] near the ring centre (the model prediction).
 
     Returns:
-        The ring centre (u, v) and its mean diameter [px].
+        The ring centre (u, v) [px] and its mean diameter [px].
 
     Raises:
         ValueError: If no blue region of at least MIN_PIXELS is near @near.
@@ -67,7 +68,7 @@ def find_ring(image: np.ndarray, near: np.ndarray) -> tuple[np.ndarray, float]:
 
 
 def analyze(folder: Path) -> dict:
-    """Compares the ring in a survey with the camera model.
+    """Compare the ring in a survey with the camera model.
 
     Args:
         folder: A camera_survey output folder with summary.json and survey.png.
@@ -100,7 +101,7 @@ def analyze(folder: Path) -> dict:
 
 
 def main() -> None:
-    """Analyzes the given (or newest) survey and prints the comparison."""
+    """Analyze the given (or newest) survey and print the comparison."""
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("folder", nargs="?", type=Path,

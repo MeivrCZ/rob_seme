@@ -1,8 +1,9 @@
-"""Measures the robot's command delay and writes it into the config (COMMAND_DELAY).
+"""Measure the robot's command delay and write it into the config (COMMAND_DELAY).
 
+Lab tools (run at the station; built on lab/lab_check.py's timing chain).
 COMMAND_DELAY is the time from a move_to_q call to the joints starting to move: the
 executor's timing model (execution/timing.py) predicts every arrival from it, and the
-simulator (simulation.py) uses the same value. The lab check of 2026-11-27 found the
+simulator (simulation/crs93_sim.py) uses the same value. The lab check of 2026-11-27 found the
 real robot about 57 ms ahead of the model with 0.12 s (lab/lab_check.py timing).
 
 What it does (the same moves as `lab_check.py timing`: 5 small moves near q_home,
@@ -13,7 +14,7 @@ predicted to end, exactly as the executor sends a traversal):
    (median over its get_q samples of sample time - predicted time); the new delay is
    the current one plus the median lateness;
 2. verify: the chain again with the new delay; it must come out within VERIFY_TOL;
-3. write: COMMAND_DELAY in execution/timing.py and simulation.py (the two must agree,
+3. write: COMMAND_DELAY in execution/timing.py and simulation/crs93_sim.py (the two must agree,
    tests/test_timing.py), rounded to 1 ms, only if the measurement is consistent (all
    moves within SPREAD_TOL of each other, the value within PLAUSIBLE) and the
    verification passed.
@@ -22,11 +23,12 @@ Every run (and every motion) asks for Enter first; the robot must stand in q_hom
 homed by hand (this script never homes). Results: final/results/lab/
 <time>_command_delay/ (log.txt, summary.json). Nothing is committed.
 
-Usage, from the repo root on the station PC:
+Usage:
+    From the repo root on the station PC::
 
-    uv run final/lab/measure_command_delay.py            # measure, verify, write
-    uv run final/lab/measure_command_delay.py --dry-run  # measure and verify only
-    uv run final/lab/measure_command_delay.py --sim      # against the simulator (never writes)
+        uv run final/lab/measure_command_delay.py            # measure, verify, write
+        uv run final/lab/measure_command_delay.py --dry-run  # measure and verify only
+        uv run final/lab/measure_command_delay.py --sim [--port 8080]   # against the simulator (never writes)
 """
 from __future__ import annotations
 
@@ -44,21 +46,30 @@ if __package__ in (None, ""):  # run as a file: final/ on the import path (its p
 from common import paths  # noqa: E402
 from lab import lab_check  # noqa: E402  (sets up the paths, the robot connection and the checks)
 
+# The files that hold COMMAND_DELAY (they must agree, tests/test_timing.py).
 CONFIG_FILES = (paths.ROOT / "execution" / "timing.py", paths.ROOT / "simulation" / "crs93_sim.py")
-PATTERN = re.compile(r"^(COMMAND_DELAY = )([0-9.]+)(\s*#.*)$", re.M)
-SPREAD_TOL = 0.015  # s, the moves' lateness must agree to within this (a constant offset)
-VERIFY_TOL = 0.010  # s, |median lateness| with the new delay
-PLAUSIBLE = (0.02, 0.25)  # s, a delay outside this is a measuring problem, not a delay
+PATTERN = re.compile(r"^(COMMAND_DELAY = )([0-9.]+)(\s*#.*)$", re.M)  # the line to rewrite, comment kept
+SPREAD_TOL = 0.015  # [s] the moves' lateness must agree to within this (a constant offset)
+VERIFY_TOL = 0.010  # [s] |median lateness| allowed with the new delay
+PLAUSIBLE = (0.02, 0.25)  # [s] a delay outside this is a measuring problem, not a delay
 
 
 def current_delay() -> float:
-    """The COMMAND_DELAY now in the config (execution/timing.py)."""
+    """Return the COMMAND_DELAY now in the config (execution/timing.py) [s]."""
     from execution.timing import COMMAND_DELAY
     return float(COMMAND_DELAY)
 
 
 def write_delay(value: float, log) -> None:
-    """Writes COMMAND_DELAY = @value into every config file (each must have it once)."""
+    """Write COMMAND_DELAY = @value into every config file.
+
+    Args:
+        value: The new delay [s] (written with 3 decimals).
+        log: The run's log (lab_check.Log).
+
+    Raises:
+        SystemExit: A file has no COMMAND_DELAY line (the files before it are written).
+    """
     for path in CONFIG_FILES:
         text = path.read_text(encoding="utf-8")
         new, n = PATTERN.subn(lambda m: f"{m.group(1)}{value:.3f}{m.group(3)}", text, count=1)
@@ -69,7 +80,19 @@ def write_delay(value: float, log) -> None:
 
 
 def measure(robot, delay: float, label: str, args, log) -> dict:
-    """One chain (no camera thread) with the given delay: the moves' lateness [s]."""
+    """Run the timing chain once (no camera thread) with @delay and measure its lateness.
+
+    Args:
+        robot: The robot (in q_home).
+        delay: The COMMAND_DELAY to predict with [s].
+        label: The run's name (for the operator and the log).
+        args: The parsed command line (``sim``).
+        log: The run's log.
+
+    Returns:
+        {"delay", "late_s" (per move), "median_s", "spread_s" (finite moves only),
+        "moves" (lab_check's rows)} [s].
+    """
     from execution.timing import RobotTiming
     timing = RobotTiming(robot, lab_check.TIMING_SPEED, command_delay=delay)
     lab_check.confirm(args, f"{label}: {len(lab_check.TIMING_CHAIN)} small moves near q_home "
@@ -87,7 +110,15 @@ def measure(robot, delay: float, label: str, args, log) -> dict:
 
 
 def check_chain_free(robot, log) -> None:
-    """Refuses (SystemExit) unless the chain misses the table and the cell in the soft model."""
+    """Check the timing chain against the table and the cell in the soft model.
+
+    Args:
+        robot: The robot.
+        log: The run's log.
+
+    Raises:
+        SystemExit: The chain collides.
+    """
     from execution.timing import RobotTiming
     chain = [robot.q_home] + lab_check.timing_targets(robot)
     ok, least = lab_check.path_free(lab_check.free_scene(),
@@ -99,8 +130,15 @@ def check_chain_free(robot, log) -> None:
 
 
 def measurement_problems(first: dict, new: float) -> list[str]:
-    """Why the measurement cannot be trusted (empty if it can): no lateness, the moves
-    disagree, or the new delay is implausible."""
+    """List why the measurement cannot be trusted (empty if it can).
+
+    No lateness, the moves disagree by more than SPREAD_TOL, or the new delay is
+    outside PLAUSIBLE.
+
+    Args:
+        first: measure()'s result.
+        new: The new delay [s].
+    """
     problems = []
     if not np.isfinite(first["median_s"]):
         problems.append("no lateness measured")
@@ -113,7 +151,16 @@ def measurement_problems(first: dict, new: float) -> list[str]:
 
 
 def verify(robot, new: float, args, log, summary: dict, problems: list[str]) -> None:
-    """Step 2: the chain again with the new delay; a miss is added to @problems."""
+    """Step 2: run the chain again with the new delay; a miss is added to @problems.
+
+    Args:
+        robot: The robot.
+        new: The new delay [s].
+        args: The parsed command line.
+        log: The run's log.
+        summary: The run's summary (its "verify" is set).
+        problems: The problems found so far (appended to).
+    """
     second = measure(robot, new, "2. verify", args, log)
     summary["verify"] = second
     log(f"  median {1000 * second['median_s']:+.0f} ms with the new delay "
@@ -123,8 +170,17 @@ def verify(robot, new: float, args, log, summary: dict, problems: list[str]) -> 
 
 
 def conclude(old: float, new: float, problems: list[str], args, log, summary: dict) -> None:
-    """Step 3: writes the new delay, unless there are problems, it is the simulator or a
-    dry run, or nothing changes."""
+    """Step 3: write the new delay, unless there are problems, it is the simulator or a
+    dry run, or nothing changes.
+
+    Args:
+        old: The current delay [s].
+        new: The measured delay [s].
+        problems: Why the measurement cannot be trusted.
+        args: The parsed command line (``sim``, ``dry_run``).
+        log: The run's log.
+        summary: The run's summary ("written" set when written).
+    """
     if problems:
         log("\nNOT written: " + "; ".join(problems))
     elif args.sim or args.dry_run:
@@ -141,7 +197,7 @@ def conclude(old: float, new: float, problems: list[str], args, log, summary: di
 
 
 def main() -> None:
-    """Measures, verifies and (if all is consistent) writes COMMAND_DELAY."""
+    """Measure, verify and (if all is consistent) write COMMAND_DELAY."""
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--sim", action="store_true", help="against the simulator (never writes)")

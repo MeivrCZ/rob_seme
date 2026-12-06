@@ -1,6 +1,6 @@
 """The spinning puzzle: the end angles planned (in parallel), the plans scored and chosen.
 
-plan_spinning plans backwards in time from several end angles (planning.backward), one
+Phase 2 (planning), called by planning.plan_attempt. plan_spinning plans backwards in time from several end angles (planning.backward), one
 process each; the first usable plan (collision free, with an approach) opens a window
 for the others; the usable ones are then ordered (by the caller's order, or by
 _plan_rank). With the turntable stopped it plans with planning.static_planner instead.
@@ -28,12 +28,19 @@ from planning.static_planner import plan_rrt
 # relative to where the puzzle faces the robot.
 
 BW_END_ANGLES = 6  # end angles tried (the top bar away from the robot first, 30 deg apart)
-START_STEP = np.deg2rad(30.0)  # rad, spacing of the start angles tried
+START_STEP = np.deg2rad(30.0)  # rad, spacing of the start (and end) angles tried
 TRAVERSAL_GUESS = 7.0  # s, typical traversal (centres the start angles)
 
 
 def facing_angle(model: TurntableModel) -> float:
-    """Turntable angle at which the puzzle's open end (its +x) points at the robot."""
+    """Finds the turntable angle at which the puzzle's open end (its +x) points at the robot.
+
+    Args:
+        model: The perceived turntable model.
+
+    Returns:
+        The angle [rad], in (-pi, pi].
+    """
     theta = 0.0
     for _ in range(4):  # the puzzle origin moves with theta when the base is off the axis
         T = model.puzzle_T(theta)
@@ -43,12 +50,21 @@ def facing_angle(model: TurntableModel) -> float:
 
 def start_angles(model: TurntableModel, traversal: float = TRAVERSAL_GUESS,
                  count: int = 12, step: float = START_STEP) -> list[float]:
-    """Start angles to try, best first.
+    """Lists the start angles to try (the planner for a stopped turntable), best first.
 
     The puzzle should face the robot about half way through the traversal, so
     the first candidate is the facing angle minus half the traversal's turn;
     then alternately later and earlier ones, `step` apart (`count` cover a
     full turn with the default step).
+
+    Args:
+        model: The perceived turntable model.
+        traversal: Expected duration of the traversal [s].
+        count: Angles returned.
+        step: Spacing of the angles [rad].
+
+    Returns:
+        The angles [rad], each in (-pi, pi].
     """
     centre = facing_angle(model) - model.direction * model.omega * traversal / 2
     out = [centre]
@@ -59,8 +75,19 @@ def start_angles(model: TurntableModel, traversal: float = TRAVERSAL_GUESS,
 
 def end_angles(model: TurntableModel, count: int = BW_END_ANGLES,
                step: float = START_STEP) -> list[float]:
-    """End angles to try: the top bar pointing away from the robot first, then alternately
-    later and earlier ones, `step` apart."""
+    """Lists the end angles to try (the backward planner), best first.
+
+    The top bar pointing away from the robot first, then alternately later and
+    earlier ones, `step` apart.
+
+    Args:
+        model: The perceived turntable model.
+        count: Angles returned.
+        step: Spacing of the angles [rad].
+
+    Returns:
+        The angles [rad], each in (-pi, pi].
+    """
     away = facing_angle(model) + np.pi
     out = [away] + [away + (k + 1) // 2 * step * (1 if k % 2 else -1) for k in range(1, count)]
     return [float(np.arctan2(np.sin(a), np.cos(a))) for a in out]
@@ -79,12 +106,19 @@ def plan_spinning(kin, timing, model: TurntableModel, candidates: list[float] | 
                   ) -> tuple[float | None, TraversalResult | None]:
     """Plans the traversal of a spinning puzzle at its start angle.
 
+    With the turntable turning: planning.backward from the end angles (in parallel
+    with workers > 1); stopped: planning.static_planner from the start angles.
+
     Args:
+        kin: The robot's kinematics (ctu_crs.CRS93); the worker processes make
+            their own.
+        timing: The robot's timing model.
         model: The (fitted) turntable model; its omega and direction are used.
         candidates: Spinning: END angles to try in order (default end_angles(model):
             plan_backward, the start angle follows). Static: start angles (default
             the first of start_angles(model)).
         bend_points: Checkpoints on the bend (plan_rrt: RRT between checkpoints).
+        q_start: Static: where the robot starts [rad] (default q_home).
         progress: Called with (start angle, the last tier's result) per candidate.
         workers: Spinning: end angles planned at the same time, one process each
             (the first collision-free plan wins; 1 = one after another; default
@@ -102,9 +136,8 @@ def plan_spinning(kin, timing, model: TurntableModel, candidates: list[float] | 
         margins: planning.uncertainty.Margins (the hoop-puzzle and joint-limit
             margins from the run's uncertainties); default the fixed ones.
         rank: Spinning, parallel: sort key (largest best) of (start angle, result)
-            for choosing between the usable plans (ignored with order); default _plan_rank (distance
-            from the joint limits and singularities).
-
+            for choosing between the usable plans (ignored with order); default
+            _plan_rank (distance from the joint limits and singularities).
         order: Spinning, parallel: takes the usable plans [(start angle, result)] and
             returns them as a priority queue, best first (the chosen one; the queue is
             result.queue); instead of rank.
@@ -146,8 +179,8 @@ BW_WORKERS = BW_END_ANGLES  # processes planning end angles at the same time (~3
 
 # --- Choosing between finished plans: distance from singularities and joint limits ---
 #
-# User, 2026-11-26: when several end angles give a plan, take the one with the most
-# leeway from the singularities. The executor corrects every step by numerical IK
+# When several end angles give a plan, take the one with the most leeway from the
+# singularities. The executor corrects every step by numerical IK
 # (the flange pose rotated with the turntable): near a singularity a small correction
 # needs large joint changes, and the aborts so far were joint-limit violations. So a
 # plan is scored by the worst, along its whole path (every PLAN_SCORE_STEP of joint
@@ -164,8 +197,17 @@ PLAN_MIN_LIMIT_MARGIN = np.deg2rad(10.0)  # rad, joint-limit room a correction m
 
 
 def plan_quality(kin, qs: np.ndarray) -> tuple[float, float]:
-    """(smallest scaled Jacobian singular value [m], smallest joint-limit margin [rad])
-    over the whole path (straight joint moves between the waypoints)."""
+    """Scores a plan by its worst distance from the singularities and the joint limits.
+
+    Args:
+        kin: The robot's kinematics (q_min, q_max, and the Jacobian).
+        qs: The waypoints [rad]; sampled every PLAN_SCORE_STEP along the straight
+            joint moves between them.
+
+    Returns:
+        The smallest scaled Jacobian singular value [m] (rotation rows times
+        PLAN_SCORE_LENGTH) and the smallest joint-limit margin [rad] over the path.
+    """
     from common.ik import jacobian_finite_forward_differences
     qs = np.asarray(qs, float)
     samples = [qs[0]]
@@ -182,16 +224,19 @@ def plan_quality(kin, qs: np.ndarray) -> tuple[float, float]:
 
 
 def _plan_rank(result) -> tuple:
-    """Sort key (largest best): enough joint-limit room first, then the singular value."""
+    """Returns the sort key (largest best) of a scored plan: enough joint-limit room
+    first, then the singular value, then the room."""
     sigma, margin = result.quality
     return (margin >= PLAN_MIN_LIMIT_MARGIN, sigma, margin)
 
 
 def _with_approach(kin, timing, model, theta, result, approach_from, scene=None) -> None:
-    """With approach_from: plans the approach to a collision-free result's waiting pose
-    (result.approach, result.approach_how); a plan without one does not count
-    (_usable), so another end angle is tried (user, 2026-11-26: the first plan whose
-    waiting pose could not be approached made the whole placement unreachable)."""
+    """Plans the approach to a collision-free result's waiting pose (with approach_from).
+
+    Sets result.approach and result.approach_how. A plan without an approach does
+    not count (_usable), so another end angle is tried (before this, the first plan
+    whose waiting pose could not be approached made the whole placement unreachable).
+    """
     if approach_from is None or theta is None or not result.collision_free:
         return
     approach, how = plan_approach(kin, scene or SoftScene(model), model, theta, timing,
@@ -202,15 +247,16 @@ def _with_approach(kin, timing, model, theta, result, approach_from, scene=None)
 
 
 def _usable(theta, result, approach_from) -> bool:
-    """Whether a result is a plan (collision free, with an approach if one is required)."""
+    """Checks whether a result is a plan (collision free, with an approach if one is required)."""
     return (theta is not None and result.collision_free
             and (approach_from is None or getattr(result, "approach", None) is not None))
 
 
 def _margin_scene(model, margins) -> SoftScene:
-    """The soft scene with the run's hoop-puzzle margin (planning.uncertainty)."""
-    # restricted: only the pairs that can touch (validated: experiments/
-    # validate_restricted_pairs.py, 0 missed collisions in 4130 poses near the task)
+    """Builds the soft scene with the run's hoop-puzzle margin (planning.uncertainty)."""
+    # restricted: only the pairs that can touch (validated against the exact meshes:
+    # 0 missed collisions in 4130 poses near the task; the team's notes,
+    # Prokop/docs/PLANNER_EXPERIMENTS.md 9.11 in the repository)
     if margins is None:
         return SoftScene(model, restricted=True, analytic_ring=ANALYTIC_RING)
     return SoftScene(model, hoop_puzzle_margin=margins.hoop_puzzle, restricted=True,
@@ -218,7 +264,14 @@ def _margin_scene(model, margins) -> SoftScene:
 
 
 def _backward_job(job):
-    """One end angle in a worker process (its own kinematics; see plan_spinning)."""
+    """Plans one end angle in a worker process (its own kinematics; see plan_spinning).
+
+    Args:
+        job: (timing, model, theta_end, bend_points, index, approach_from, margins).
+
+    Returns:
+        (theta_end, start angle or None, result); a usable result carries its quality.
+    """
     timing, model, theta_end, bend_points, _index, approach_from, margins = job
     from ctu_crs import CRS93
     kin = CRS93(tty_dev=None)
@@ -235,9 +288,17 @@ def _backward_job(job):
 def _plan_backward_parallel(timing, model, angles, bend_points, workers, progress,
                             approach_from=None, deadline=None, rank=None, margins=None,
                             order=None, accept=None, window=None):
-    """plan_backward for the end angles in `workers` processes; the first usable plan
-    (collision free, and with an approach if approach_from is given) wins and the
-    other workers are stopped."""
+    """Runs plan_backward for the end angles in `workers` processes.
+
+    The first usable plan (collision free, with an approach if approach_from is
+    given, and accepted) opens a window for the others; when it closes (or the
+    limit comes) the workers are stopped and the usable plans are ordered (order,
+    else rank, else _plan_rank). Arguments as in plan_spinning.
+
+    Returns:
+        The best plan's start angle and result (with candidates and queue), or
+        (None, None).
+    """
     import multiprocessing
     jobs = [(timing, model, a, bend_points, i, approach_from, margins)
             for i, a in enumerate(angles)]

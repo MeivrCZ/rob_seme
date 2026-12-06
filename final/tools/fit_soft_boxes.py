@@ -1,4 +1,4 @@
-"""Fits the solver's soft collision model (boxes) to the models; writes models/soft/*_soft.urdf.
+"""Offline tool: fit the planner's soft collision model (boxes) to the models; writes models/soft/*_soft.urdf.
 
 The planner never uses the exact meshes (those are the simulator's ground
 truth). Its own model, planning.soft_collision, consists of boxes and the table
@@ -16,19 +16,27 @@ plane, fitted here once:
 * Cell: the cage walls, the camera rail, its post and the camera (boxes).
 
 Every box contains its piece of the mesh (a box is convex, so containing the
-vertices of the piece suffices; cut pieces include the cut points). The
-validation (experiments/validate_soft_collision.py) checks that.
+vertices of the piece suffices; cut pieces include the cut points).
+tests/test_soft_collision.py checks that the soft distances never exceed the exact
+ones (the full validation script is Prokop/experiments/validate_soft_collision.py
+in the repository).
 
 Output: a soft URDF for each model, in models/soft/ (crs93_soft, hoop_soft, base_soft,
 turntable_soft, puzzle_D_soft) with the same links and joints but no meshes:
 every link's collision geometry is replaced by its boxes (<collision
 name="..."><origin/><geometry><box/></geometry>). The exact models stay the
 simulator's ground truth; these are read by planning.soft_collision only. The
-cell (cell.py) gets cell_soft.urdf, one link "cell" in the robot base frame.
+cell (`common.cell`) gets cell_soft.urdf, one link "cell" in the robot base frame.
 The turntable's two boxes are named intersect_*: the body lies in their
 intersection (a URDF cannot say that).
 
-    uv run python final/tools/fit_soft_boxes.py
+Usage:
+    From the repo root::
+
+        uv run final/tools/fit_soft_boxes.py
+
+    Writes the six soft URDFs into final/models/soft/ (`common.paths.SOFT_MODELS`)
+    and prints their names and the number of arm boxes. No arguments.
 """
 
 from __future__ import annotations
@@ -53,8 +61,8 @@ from planning.wire import ARC_CENTRE, ARC_RADIUS, BAR_HALF, OPEN_END_X, SEGMENTS
 MODEL_DIR = paths.SOFT_MODELS  # a subfolder: the viewer's gallery and the model tests load models/*.urdf
 SPLIT = {"link1": 2, "link2": 2, "link4": 3}  # parts cut into this many slabs
 HANDLE_SLABS = 3  # the hoop handle, likewise
-RING_SECTORS = 36
-BEND_PIECES = 6
+RING_SECTORS = 36  # boxes around the hoop's ring, 10 deg each
+BEND_PIECES = 6  # boxes along the puzzle's R50 bend
 PAD = 1e-4  # m, added to every half extent (numerical safety)
 _Y = np.array([0.0, 1.0, 0.0])  # the puzzle frame's y: normal of the wire's plane
 
@@ -75,13 +83,22 @@ class SoftBox:
 
 
 def box(T: np.ndarray, half: np.ndarray, name: str) -> SoftBox:
-    """A box: pose of its centre (axes = columns) in its frame, half extents."""
+    """Make a SoftBox, padding the half extents by PAD.
+
+    Args:
+        T: Pose (4x4) of the box centre (axes = columns) in its link frame.
+        half: Half extents [m].
+        name: The URDF <collision> name.
+
+    Returns:
+        The box.
+    """
     return SoftBox(name=name, T=np.asarray(T).tolist(),
                    half=(np.asarray(half) + PAD).tolist())
 
 
 def _pose(R: np.ndarray, t: np.ndarray) -> np.ndarray:
-    """4x4 transform from a rotation and a translation."""
+    """Return the 4x4 transform of rotation @R and translation @t."""
     T = np.eye(4)
     T[:3, :3], T[:3, 3] = R, t
     return T
@@ -93,20 +110,20 @@ def _rot_z(a: float) -> np.ndarray:
 
 
 def aabb_in(points: np.ndarray, R: np.ndarray, name: str) -> SoftBox:
-    """Box with the axes R (columns) around points (frame coordinates)."""
+    """Fit the smallest box with the axes @R (columns) around @points (frame coordinates) [m]."""
     local = points @ R
     lo, hi = local.min(axis=0), local.max(axis=0)
     return box(_pose(R, R @ ((lo + hi) / 2)), (hi - lo) / 2, name)
 
 
 def obb(mesh: trimesh.Trimesh, name: str) -> SoftBox:
-    """Oriented bounding box of a mesh piece."""
+    """Return the oriented bounding box of a mesh piece as the box named @name."""
     b = mesh.bounding_box_oriented
     return box(b.primitive.transform, np.asarray(b.primitive.extents) / 2, name)
 
 
 def slabs(mesh: trimesh.Trimesh, n: int) -> list[trimesh.Trimesh]:
-    """Cuts a mesh into n slabs along its oriented box's longest axis."""
+    """Cut @mesh into @n slabs of equal length along its oriented box's longest axis."""
     b = mesh.bounding_box_oriented
     axis_index = int(np.argmax(b.primitive.extents))
     u = b.primitive.transform[:3, axis_index]
@@ -121,7 +138,14 @@ def slabs(mesh: trimesh.Trimesh, n: int) -> list[trimesh.Trimesh]:
 
 
 def hoop_boxes(mesh: trimesh.Trimesh) -> list[SoftBox]:
-    """Handle box + ring sector boxes (hoop_link frame)."""
+    """Fit the hoop's boxes: HANDLE_SLABS handle boxes and the ring sector boxes.
+
+    Args:
+        mesh: The hoop's mesh in the hoop_link frame.
+
+    Returns:
+        The boxes (hoop_link frame).
+    """
     hoop = load_urdf(MODELS / "hoop.urdf")
     centre = hoop.get_transform("hoop_center", "hoop_link")[:3, 3]
     v = mesh.vertices - centre
@@ -161,7 +185,11 @@ def _ring_sector_box(ring: trimesh.Trimesh, centre: np.ndarray, a: float, b: flo
 
 
 def arm() -> tuple[dict[str, list[SoftBox]], list[SoftBox]]:
-    """Boxes of the robot's links (by link, link frames) and of the hoop (hoop_link frame)."""
+    """Fit the boxes of the robot's links and of the hoop.
+
+    Returns:
+        The robot's boxes by link (link frames) and the hoop's boxes (hoop_link frame).
+    """
     _, parts = arm_parts()
     robot: dict[str, list[SoftBox]] = {}
     hoop: list[SoftBox] = []
@@ -176,19 +204,19 @@ def arm() -> tuple[dict[str, list[SoftBox]], list[SoftBox]]:
 
 
 def turntable(task: TaskScene) -> list[SoftBox]:
-    """Two boxes rotated 45 deg whose intersection contains the turntable."""
+    """Fit two boxes rotated 45 deg whose intersection contains the turntable (its frame)."""
     v = np.vstack([m.vertices for m in collision_meshes(task.turntable)])
     return [aabb_in(v, _rot_z(a), f"intersect_{k}") for k, a in enumerate((0.0, np.pi / 4))]
 
 
 def base(task: TaskScene) -> list[SoftBox]:
-    """One box around the base (with its foam), base frame."""
+    """Fit one box around the base (with its foam), base frame."""
     v = np.vstack([m.vertices for m in collision_meshes(task.base)])
     return [aabb_in(v, np.eye(3), "base")]
 
 
 def puzzle(task: TaskScene) -> list[SoftBox]:
-    """The square bar along planning.wire's centreline, and the foot (puzzle frame)."""
+    """Fit the boxes of the square bar along planning.wire's centreline and of the foot (puzzle frame)."""
     out = _straight_bar_boxes() + _bend_boxes()
     mesh = trimesh.util.concatenate(collision_meshes(task.puzzle))
     foot = trimesh.intersections.slice_mesh_plane(mesh, [0, 0, -1], [0, 0, 0.0])
@@ -197,7 +225,7 @@ def puzzle(task: TaskScene) -> list[SoftBox]:
 
 
 def _straight_bar_boxes() -> list[SoftBox]:
-    """One box per straight segment of the bar (puzzle frame)."""
+    """Return one box per straight segment of the bar (puzzle frame)."""
     out = []
     names = {0: "top bar", 2: "vertical run", 3: "jog", 4: "stem"}
     for k, name in names.items():
@@ -220,7 +248,7 @@ def _straight_bar_boxes() -> list[SoftBox]:
 
 
 def _bend_boxes() -> list[SoftBox]:
-    """BEND_PIECES boxes covering the R50 bend of the bar (puzzle frame)."""
+    """Return BEND_PIECES boxes covering the R50 bend of the bar (puzzle frame)."""
     out = []
     arc = SEGMENTS[1]
     da = (arc.angle_to - arc.angle_from) / BEND_PIECES
@@ -240,7 +268,7 @@ def _bend_boxes() -> list[SoftBox]:
 
 
 def rpy(R: np.ndarray) -> tuple[float, float, float]:
-    """URDF roll, pitch, yaw of a rotation (R = Rz(yaw) Ry(pitch) Rx(roll))."""
+    """Return the URDF roll, pitch, yaw [rad] of a rotation @R (R = Rz(yaw) Ry(pitch) Rx(roll))."""
     pitch = np.arctan2(-R[2, 0], np.hypot(R[0, 0], R[1, 0]))
     if np.hypot(R[0, 0], R[1, 0]) < 1e-12:  # gimbal lock: put it all in the yaw
         return 0.0, float(pitch), float(np.arctan2(-R[0, 1], R[1, 1]))
@@ -249,12 +277,12 @@ def rpy(R: np.ndarray) -> tuple[float, float, float]:
 
 
 def _num(values) -> str:
-    """Formats numbers for a URDF attribute, 9 significant digits."""
+    """Format the numbers @values for a URDF attribute, 9 significant digits."""
     return " ".join(f"{float(v):.9g}" for v in values)
 
 
 def collision_box(b: SoftBox) -> ET.Element:
-    """<collision name=...><origin/><geometry><box/></geometry></collision>."""
+    """Build the <collision name=...><origin/><geometry><box/></geometry></collision> element of @b."""
     T = np.array(b.T)
     c = ET.Element("collision", name=b.name)
     ET.SubElement(c, "origin", xyz=_num(T[:3, 3]), rpy=_num(rpy(T[:3, :3])))
@@ -264,7 +292,7 @@ def collision_box(b: SoftBox) -> ET.Element:
 
 
 def write_soft_urdf(source: Path | None, name: str, boxes: dict[str, list[SoftBox]]) -> Path:
-    """Copies a URDF's links and joints, replacing all geometry by the boxes.
+    """Copy a URDF's links and joints, replacing all geometry by the boxes.
 
     Args:
         source: The exact model (None: a new robot with the given links only).
@@ -296,7 +324,7 @@ def write_soft_urdf(source: Path | None, name: str, boxes: dict[str, list[SoftBo
 
 def _robot_element(source: Path | None, name: str, boxes: dict[str, list[SoftBox]]
                    ) -> ET.Element:
-    """The <robot> of the source URDF renamed, or a new one with just the boxes' links."""
+    """Return the <robot> of the source URDF renamed, or a new one with just the boxes' links."""
     if source is None:
         root = ET.Element("robot", name=name)
         for link in boxes:
@@ -308,7 +336,7 @@ def _robot_element(source: Path | None, name: str, boxes: dict[str, list[SoftBox
 
 
 def main() -> None:
-    """Fits the boxes of every model and the cell, and writes the soft URDFs."""
+    """Fit the boxes of every model and the cell, and write the soft URDFs."""
     task = TaskScene()
     robot, hoop = arm()
     written = [
@@ -327,7 +355,7 @@ def main() -> None:
 
 
 def _axes(mesh: trimesh.Trimesh) -> np.ndarray:
-    """Axes of a box mesh (its oriented bounding box is the box itself)."""
+    """Return the axes (columns) of a box mesh (its oriented bounding box is the box itself)."""
     return mesh.bounding_box_oriented.primitive.transform[:3, :3]
 
 

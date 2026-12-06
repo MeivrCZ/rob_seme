@@ -1,7 +1,9 @@
-"""Measures the camera of the CRS93 station for the simulation.
+"""Measure the camera of the CRS93 station for the simulator's camera model.
 
-Resolution, time per grab_image and the image delay (age of the image when
-grab_image returns); experiments E7 and E8 in docs/EXPERIMENTS.md.
+Lab tools (real robot only). Resolution, time per grab_image and the image delay
+(age of the image when grab_image returns); experiments E7 and E8 in the team's
+notes (Prokop/docs/EXPERIMENTS.md in the repository). lab/analyze_survey.py
+compares the survey image with the camera model.
 
 Usage:
     From the repo root on the station computer::
@@ -34,26 +36,26 @@ if __package__ in (None, ""):  # run as a file: final/ on the import path (its p
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import paths  # noqa: E402
 GRABS = 30  # grab_image calls for the timing statistics
-DELAY_MOVE_DEG = 15.0  # joint 1 step of the delay test
+DELAY_MOVE_DEG = 15.0  # [deg] joint 1 step of the delay test
 DELAY_SPEED = 0.0  # relative speed of the delay test (the lowest: ~5 deg/s on j1)
 APPROACH_SPEED = 0.1  # relative speed to and from the survey pose
-MIN_CLEARANCE = 0.08  # m, survey pose and the paths to the cell and the table
-HOOP_HEIGHT = (0.40, 0.60)  # m above the table, hoop centre in the survey pose
+MIN_CLEARANCE = 0.08  # [m] survey pose and the paths to the cell and the table
+HOOP_HEIGHT = (0.40, 0.60)  # [m] above the table, hoop centre in the survey pose
 IMAGE_MARGIN = 0.2  # fraction of the image size kept free around the hoop centre
-HOLD = 0.5  # s, recording at the turning point of the move
-MAX_DELAY = 1.0  # s, delays searched in [0, MAX_DELAY]
+HOLD = 0.5  # [s] recording at the turning point of the move
+MAX_DELAY = 1.0  # [s] delays searched in [0, MAX_DELAY]
 
 
 def grab_timing(robot, out: Path) -> dict:
-    """Measures the image size and the time per grab_image; saves q_home.png.
+    """Measure the image size and the time per grab_image; save q_home.png.
 
     Args:
         robot: CRS93 (or a fake with grab_image).
         out: Output directory.
 
     Returns:
-        width, height, channels, first_grab_s (also opens the camera),
-        grab_s_median and grab_s_max of the following calls.
+        width, height, channels [px], first_grab_s (also opens the camera),
+        grab_s_median and grab_s_max of the following calls [s].
     """
     import cv2
     durations, img = [], None
@@ -71,13 +73,13 @@ def grab_timing(robot, out: Path) -> dict:
 
 
 def project(p: np.ndarray) -> np.ndarray:
-    """Projects a point into the modelled camera (cell.CAMERA_T, CAMERA_K).
+    """Project a point into the modelled camera (cell.CAMERA_T, CAMERA_K).
 
     Args:
         p: Point [m], robot base frame.
 
     Returns:
-        Pixel (u, v).
+        Pixel (u, v) [px].
     """
     from common.cell import CAMERA_K, CAMERA_T
     pc = np.linalg.solve(CAMERA_T, [*p, 1.0])[:3]
@@ -86,7 +88,7 @@ def project(p: np.ndarray) -> np.ndarray:
 
 
 def survey_pose(robot, checker=None) -> tuple[np.ndarray, dict]:
-    """Finds the start configuration of the joint 1 swing of the delay test.
+    """Find the start configuration of the joint 1 swing of the delay test.
 
     Candidates have the flange pointing down over the work area, turned by joint
     1 half a swing to the right so that the swing is centred in the image. The
@@ -130,8 +132,11 @@ def survey_pose(robot, checker=None) -> tuple[np.ndarray, dict]:
 
 
 def _swing_starts(robot, swing: np.ndarray):
-    """Yields the swing's start configurations: flange down over the work area (a grid
-    of x, z and yaw), turned back by half the swing, both ends within the joint limits."""
+    """Yield the swing's start configurations [rad].
+
+    The flange down over the work area (a grid of x, z and yaw), turned back by half
+    the swing, both ends within the joint limits.
+    """
     for x in np.arange(0.30, 0.56, 0.05):
         for z in np.arange(0.35, 0.80, 0.05):
             for yaw in np.arange(8) * np.pi / 4:
@@ -146,8 +151,13 @@ def _swing_starts(robot, swing: np.ndarray):
 
 
 def _hoop_in_view(checker, q: np.ndarray, size: np.ndarray) -> bool:
-    """Whether the hoop centre at @q is HOOP_HEIGHT above the table and inside the
-    image (IMAGE_MARGIN)."""
+    """Tell whether the hoop centre at @q is HOOP_HEIGHT above the table and in view.
+
+    Args:
+        checker: The simulation.collision.ArmChecker (hoop_center).
+        q: The configuration [rad].
+        size: The image size (width, height) [px]; IMAGE_MARGIN of it is kept free.
+    """
     from common.cell import TABLE_Z
     h = checker.hoop_center(q)
     uv = project(h)
@@ -157,7 +167,7 @@ def _hoop_in_view(checker, q: np.ndarray, size: np.ndarray) -> bool:
 
 def record_out_and_back(robot, q0: np.ndarray | None = None
                         ) -> tuple[np.ndarray, np.ndarray]:
-    """Swings joint 1 out by DELAY_MOVE_DEG and back while sampling.
+    """Swing joint 1 out by DELAY_MOVE_DEG and back while sampling.
 
     Alternates grab_image and get_q. The image change is the mean absolute
     difference to the image before the swing.
@@ -167,7 +177,7 @@ def record_out_and_back(robot, q0: np.ndarray | None = None
         q0: Start configuration [rad]; q_home if None.
 
     Returns:
-        Frames [t_grab_return, image_change] and states [t_get_q, q1].
+        Frames [t_grab_return [s], image_change] and states [t_get_q [s], q1 [rad]].
     """
     ref = robot.grab_image().astype(np.int16)
     q0 = (robot.q_home if q0 is None else q0).copy()
@@ -177,7 +187,7 @@ def record_out_and_back(robot, q0: np.ndarray | None = None
     t0 = time.monotonic()
 
     def sample() -> None:
-        """Records one frame (its change) and one state (joint 1)."""
+        """Record one frame (its change) and one state (joint 1)."""
         img = robot.grab_image()
         t_img = time.monotonic()
         frames.append([t_img - t0, np.abs(img.astype(np.int16) - ref).mean()])
@@ -198,7 +208,7 @@ def record_out_and_back(robot, q0: np.ndarray | None = None
 
 
 def estimate_delay(frames: np.ndarray, states: np.ndarray) -> dict:
-    """Estimates the image delay from a swing out and back.
+    """Estimate the image delay from a swing out and back.
 
     The image change grows with the joint displacement in some unknown way, the
     same on the way out and back. Plotted against the displacement d seconds
@@ -211,7 +221,7 @@ def estimate_delay(frames: np.ndarray, states: np.ndarray) -> dict:
         states: [t_get_q, q1] from record_out_and_back.
 
     Returns:
-        delay_s, its mismatch, and mismatch_at_0 (no delay) for comparison;
+        delay_s [s], its mismatch, and mismatch_at_0 (no delay) for comparison;
         mismatch inf if there are not enough frames on each branch.
     """
     t_q, disp = states[:, 0], np.abs(states[:, 1] - states[0, 1])
@@ -238,20 +248,20 @@ def estimate_delay(frames: np.ndarray, states: np.ndarray) -> dict:
 
 
 def _sorted(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Returns @x and @y sorted by @x."""
+    """Return @x and @y sorted by @x."""
     k = np.argsort(x)
     return x[k], y[k]
 
 
 def move_at_approach_speed(robot, q: np.ndarray) -> None:
-    """Moves to @q at APPROACH_SPEED and waits until the arm stops."""
+    """Move to @q [rad] at APPROACH_SPEED and wait until the arm stops."""
     robot.set_speed_relative(APPROACH_SPEED)
     robot.move_to_q(q)
     robot.wait_for_motion_stop()
 
 
 def save_delay_logs(out: Path, frames: np.ndarray, states: np.ndarray) -> None:
-    """Writes delay_frames.csv and delay_states.csv."""
+    """Write the swing's @frames and @states as delay_frames.csv and delay_states.csv in @out."""
     np.savetxt(out / "delay_frames.csv", frames, delimiter=",",
                header="t_grab_return,image_change", comments="")
     np.savetxt(out / "delay_states.csv", states, delimiter=",",
@@ -259,8 +269,18 @@ def save_delay_logs(out: Path, frames: np.ndarray, states: np.ndarray) -> None:
 
 
 def delay_test(robot, out: Path, summary: dict) -> None:
-    """The delay test: refuses unless at q_home, asks for Enter, swings joint 1 at the
-    survey pose while recording, returns to q_home; results into @summary and @out."""
+    """Run the delay test: swing joint 1 at the survey pose while recording.
+
+    Asks for Enter first; returns to q_home at the end.
+
+    Args:
+        robot: The real CRS93 (not yet initialized).
+        out: The survey's folder (images and CSV logs).
+        summary: The survey's summary ("survey_pose" and "delay" are set).
+
+    Raises:
+        SystemExit: The robot is not in q_home.
+    """
     robot.initialize(home=False)
     if not np.allclose(robot.get_q(), robot.q_home, atol=np.deg2rad(2)):
         raise SystemExit(f"the robot is not in q_home (q [deg] = "
@@ -283,7 +303,7 @@ def delay_test(robot, out: Path, summary: dict) -> None:
 
 
 def main() -> None:
-    """Runs the timing and, with --delay, the delay test on the real robot."""
+    """Run the timing and, with --delay, the delay test on the real robot."""
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawTextHelpFormatter)
     parser.add_argument("--delay", action="store_true",

@@ -1,18 +1,29 @@
-"""Describe and validate a CRS hoop path along puzzle D.
+"""Puzzle D's centreline as a hand-measured profile, checked against the puzzle's mesh.
 
-The path is relative to a frame aligned with D.step: X is across the profile,
-Y is the 10 mm part thickness, and Z is vertical. The hoop drawing specifies a
-62.4 mm inner ring diameter and 135 mm from ring center to mount.
+An early, independent description of the hoop's path along puzzle D (from the STEP
+model and the drawing), kept for the scene viewer (simulation/viewer.py) and the tests
+(the `puzzle_path` fixture). The planners use planning.wire instead, which lays the
+same wire out analytically. The profile is in the puzzle frame (puzzle_D.urdf, the
+STEP/drawing origin): x across the profile, y the 10 mm thickness of the bar, z up.
+The hoop drawing gives a 62.4 mm inner ring diameter and 135 mm from the ring centre
+to the mount. The ring is modelled as a torus (make_ring_mesh) and checked against
+the puzzle's collision mesh with trimesh (FCL).
 
-Run without arguments to print the checkpoints. Use --check-mesh to validate
-them against the Puzzle D collision mesh. RoboDK path simulation is in
-path_sim.py.
+Usage:
+    ::
+
+        uv run final/planning/puzzle_path.py                # print the profile points
+        uv run final/planning/puzzle_path.py --check-mesh   # + ring clearances at each point
+        uv run final/planning/puzzle_path.py --json         # + frames and clearances as JSON
+
+    Everything is printed to stdout; nothing is written.
 """
 
 from __future__ import annotations
 
 import argparse
 import math
+import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Sequence
@@ -20,29 +31,29 @@ from typing import Sequence
 import numpy as np
 import trimesh
 
-
-# Puzzle D centerline, in millimeters, measured from its STEP/drawing profile.
-PROFILE_START = (100.0, 0.0, 155.0)  # 15 mm past the open end for entry
-TOP_END = (85.0, 0.0, 155.0)
-ARC_CENTER_X = 35.0
-ARC_CENTER_Z = 105.0
-ARC_RADIUS = 50.0
-ARC_SEGMENTS = 18
-BASE_STOP_Z = 20.0  # Keep the hoop clear of the mounting foot.
-HOOP_INNER_DIAMETER = 62.4
-HOOP_OUTER_DIAMETER = 67.2
-HOOP_THICKNESS = 6.6
-HOOP_RING_TO_MOUNT_DISTANCE = 135.0
-
-# puzzle_D.urdf is the source of truth for the frame and collision mesh.
+if __package__ in (None, ""):  # run as a file: final/ on the import path (its packages)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common.paths import MODELS as MODELS_DIR  # noqa: E402
+
+# Puzzle D's centreline [mm], puzzle frame, measured from its STEP/drawing profile.
+PROFILE_START = (100.0, 0.0, 155.0)  # mm, 15 mm past the open end (the entry)
+TOP_END = (85.0, 0.0, 155.0)  # mm, the open end
+ARC_CENTER_X = 35.0  # mm
+ARC_CENTER_Z = 105.0  # mm
+ARC_RADIUS = 50.0  # mm
+ARC_SEGMENTS = 18  # straight pieces approximating the R50 quarter bend
+BASE_STOP_Z = 20.0  # mm, the last point: keeps the hoop clear of the mounting foot
+HOOP_INNER_DIAMETER = 62.4  # mm, the hoop drawing
+HOOP_OUTER_DIAMETER = 67.2  # mm
+HOOP_THICKNESS = 6.6  # mm
+HOOP_RING_TO_MOUNT_DISTANCE = 135.0  # mm, ring centre to the mount (the drawing)
+
+# puzzle_D.urdf is the source of truth for the frame and the collision mesh.
 PUZZLE_URDF = MODELS_DIR / "puzzle_D.urdf"
 
-# All the points are in the reference coordinate system
-# might need to be transformed to the robot coordinate system before sending to the robot
 
 def profile_points() -> list[tuple[float, float, float]]:
-    """Return ring-center points from D's open end down toward its base."""
+    """Returns the ring-centre points [mm] from the entry down the stem, puzzle frame."""
     points = [PROFILE_START, TOP_END, (ARC_CENTER_X, 0.0, ARC_CENTER_Z + ARC_RADIUS)]
 
     # Follow the R50 quarter bend from the top tangent to the vertical tangent.
@@ -69,11 +80,20 @@ def profile_points() -> list[tuple[float, float, float]]:
 
 
 def load_puzzle_mesh(urdf_path: str | Path = PUZZLE_URDF) -> trimesh.Trimesh:
-    """Load puzzle_D.urdf's collision mesh in the URDF (puzzle) frame.
+    """Loads puzzle_D.urdf's collision mesh in the URDF (puzzle) frame.
 
-    The URDF origin is the STEP/Drawing origin and the STL is in millimetres,
-    with a scale of 0.001.  This function follows both values instead of
+    The URDF origin is the STEP/drawing origin and the STL is in millimetres,
+    with a scale of 0.001. This function follows both values instead of
     hard-coding transformed coordinates.
+
+    Args:
+        urdf_path: The puzzle's URDF.
+
+    Returns:
+        The collision mesh, scaled to metres.
+
+    Raises:
+        ValueError: If the URDF has no collision mesh or no mesh filename.
     """
     urdf_path = Path(urdf_path)
     root = ET.parse(urdf_path).getroot()
@@ -94,7 +114,15 @@ def load_puzzle_mesh(urdf_path: str | Path = PUZZLE_URDF) -> trimesh.Trimesh:
 
 def checkpoint_frame(position_mm: tuple[float, float, float],
                      tangent_xyz: tuple[float, float, float]) -> np.ndarray:
-    """Create one D4/D5 checkpoint frame, with SI metre coordinates."""
+    """Builds one checkpoint frame (z along the travel, x towards +y), in metres.
+
+    Args:
+        position_mm: Point on the centreline, puzzle frame [mm].
+        tangent_xyz: Direction of travel (any length).
+
+    Returns:
+        The 4 x 4 frame, translation in [m].
+    """
     z = np.asarray(tangent_xyz, dtype=float)
     z /= np.linalg.norm(z)
     x = np.array([0.0, 1.0, 0.0])
@@ -109,7 +137,16 @@ def checkpoint_frame(position_mm: tuple[float, float, float],
 
 def checkpoint_frames(points: Sequence[tuple[float, float, float]] | None = None
                       ) -> np.ndarray:
-    """Ring-centre checkpoint frames in the puzzle frame, shape (N, 4, 4)."""
+    """Builds the ring-centre checkpoint frames in the puzzle frame.
+
+    The direction of travel at a point is the central difference of its neighbours.
+
+    Args:
+        points: Profile points [mm] (default profile_points()).
+
+    Returns:
+        The frames (N, 4, 4), translations in [m].
+    """
     if points is None:
         points = profile_points()
     frames = []
@@ -126,7 +163,18 @@ def make_ring_mesh(inner_diameter: float = HOOP_INNER_DIAMETER,
                    thickness: float = HOOP_THICKNESS,
                    major_segments: int = 96,
                    minor_segments: int = 12) -> trimesh.Trimesh:
-    """Make the dimensional hoop ring in mm, with local z along the ring axis."""
+    """Makes the hoop's ring as a torus mesh [mm], local z along the ring axis.
+
+    Args:
+        inner_diameter: Inner diameter of the ring [mm].
+        outer_diameter: Outer diameter of the ring [mm].
+        thickness: Axial thickness [mm] (the torus tube is an ellipse this tall).
+        major_segments: Segments around the ring.
+        minor_segments: Segments around the tube.
+
+    Returns:
+        The mesh [mm].
+    """
     inner_r = inner_diameter * 0.5
     outer_r = outer_diameter * 0.5
     major_r = (inner_r + outer_r) * 0.5
@@ -161,7 +209,16 @@ def make_ring_mesh(inner_diameter: float = HOOP_INNER_DIAMETER,
 def ring_clearance_mm(point_mm: tuple[float, float, float],
                       tangent_xyz: tuple[float, float, float],
                       puzzle: trimesh.Trimesh) -> float:
-    """Minimum ring/puzzle distance at a checkpoint (zero means collision)."""
+    """Computes the least ring-puzzle distance at one checkpoint.
+
+    Args:
+        point_mm: Ring centre, puzzle frame [mm].
+        tangent_xyz: Direction of travel (the ring's axis).
+        puzzle: The puzzle's collision mesh [m].
+
+    Returns:
+        The distance [mm]; 0 means a collision.
+    """
     ring = make_ring_mesh()
     ring.apply_scale(0.001)
     ring.apply_transform(checkpoint_frame(point_mm, tangent_xyz))
@@ -176,7 +233,15 @@ def ring_clearance_mm(point_mm: tuple[float, float, float],
 
 def path_clearances(points: Sequence[tuple[float, float, float]] | None = None,
                     puzzle: trimesh.Trimesh | None = None) -> np.ndarray:
-    """Clearances for every ring checkpoint, in metres for PuzzlePath."""
+    """Computes the ring-puzzle clearance at every profile point (as ring_clearance_mm).
+
+    Args:
+        points: Profile points [mm] (default profile_points()).
+        puzzle: The puzzle's collision mesh [m] (default load_puzzle_mesh()).
+
+    Returns:
+        The clearances [m] (N,); 0 means a collision.
+    """
     if points is None:
         points = profile_points()
     if puzzle is None:
@@ -204,7 +269,15 @@ def path_clearances(points: Sequence[tuple[float, float, float]] | None = None,
 
 def puzzle_path_contract(points: Sequence[tuple[float, float, float]] | None = None,
                          puzzle: trimesh.Trimesh | None = None):
-    """Build the shared-contract PuzzlePath without copying its conventions."""
+    """Builds the profile as a contracts.PuzzlePath (frames and mesh clearances).
+
+    Args:
+        points: Profile points [mm] (default profile_points()).
+        puzzle: The puzzle's collision mesh [m] (default load_puzzle_mesh()).
+
+    Returns:
+        The PuzzlePath, the last point final.
+    """
     from common.contracts import PuzzlePath
 
     points = profile_points() if points is None else list(points)
@@ -216,7 +289,12 @@ def puzzle_path_contract(points: Sequence[tuple[float, float, float]] | None = N
 
 
 def tangent_angle(points: Sequence[tuple[float, float, float]], index: int) -> float:
-    """Return the RoboDK Y rotation that points tool Z along the path tangent."""
+    """Returns the rotation about y [deg] that points the tool's z along the path tangent.
+
+    Args:
+        points: Profile points [mm].
+        index: The point.
+    """
     start = points[max(0, index - 1)]
     end = points[min(len(points) - 1, index + 1)]
     delta_x = end[0] - start[0]
@@ -225,7 +303,7 @@ def tangent_angle(points: Sequence[tuple[float, float, float]], index: int) -> f
 
 
 def print_path(points: Sequence[tuple[float, float, float]]) -> None:
-    """Prints the profile points and the contract path."""
+    """Prints the profile points [mm] and the tool's angle about y at each."""
     print("Index     X mm     Y mm     Z mm   Tool-Z angle deg")
     for index, (x, y, z) in enumerate(points):
         angle = tangent_angle(points, index)
@@ -233,8 +311,9 @@ def print_path(points: Sequence[tuple[float, float, float]]) -> None:
 
 
 def main() -> None:
-    """Prints the puzzle path (a quick look from the command line)."""
-    parser = argparse.ArgumentParser(description=__doc__)
+    """Prints the puzzle path, optionally with the mesh clearances (see Usage)."""
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--urdf", default=str(PUZZLE_URDF),
                         help="puzzle URDF used for collision-mesh recreation")
     parser.add_argument("--check-mesh", action="store_true",

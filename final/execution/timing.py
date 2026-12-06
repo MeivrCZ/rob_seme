@@ -1,7 +1,9 @@
-"""Task P3.2: timing of the CRS93's moves, as measured on the robot (E5, E6).
+"""The timing model of the CRS93's moves, as measured on the robot (task P3.2).
 
-The same model as CRS93Sim (final/simulation/crs93_sim.py), usable without the
-simulator, for planning (P2.6) and execution (P3.3):
+Shared by phase 2 (planning times its plans with it, P2.6) and phase 3 (the
+executor, P3.3). The same model as CRS93Sim (simulation/crs93_sim.py), usable
+without the simulator. The measurements are experiments E5 and E6 of the team's
+notes (Prokop/docs/EXPERIMENTS.md in the repository):
 
 * A move_to_q is a coordinated move: the slowest joint makes its shortest
   trapezoidal move (speed and acceleration from the ctu_crs settings), the
@@ -27,14 +29,18 @@ from dataclasses import dataclass
 
 import numpy as np
 
-# Measured on the CRS93 (docs/MEASUREMENTS.md); the same values as CRS93Sim.
-COMMAND_DELAY = 0.063  # s, move_to_q call -> the joints start moving (effective, for the arrivals: lab 2026-11-27, lab/measure_command_delay.py; E5 had 0.12)
+# Measured on the CRS93 (the team's notes, Prokop/docs/MEASUREMENTS.md in the
+# repository); the same values as CRS93Sim.
+# move_to_q call -> the joints start moving: the effective value for the arrivals,
+# measured at the lab on 2026-11-27 (lab/measure_command_delay.py); E5 had 0.12. That
+# tool rewrites the next line (number and a trailing comment) here and in crs93_sim.py.
+COMMAND_DELAY = 0.063  # s
 SEND_DELAY = 0.025  # s, move_to_q blocks (serial write)
 BLEND_TOL = 1e-3  # unit joint-space directions closer than this blend
 
 
 def same_direction(a: np.ndarray, b: np.ndarray) -> bool:
-    """Whether two joint-space moves point the same way (the blending rule).
+    """Return whether two joint-space moves point the same way (the blending rule).
 
     Args:
         a: First move (joint displacement) [rad].
@@ -72,7 +78,11 @@ class TimedMove:
         return self.t0 + self.T
 
     def progress(self, t: float) -> float:
-        """Normalized progress s(t) in [0, 1] along the trapezoidal profile."""
+        """Return the normalised progress s(t) in [0, 1] along the trapezoidal profile.
+
+        Args:
+            t: Time [s] (clipped to the move).
+        """
         if self.T <= 0:
             return 1.0
         t = float(np.clip(t - self.t0, 0.0, self.T))
@@ -84,7 +94,7 @@ class TimedMove:
         return 1.0 - 0.5 * v / self.tau * (self.T - t) ** 2
 
     def time_at(self, s: float) -> float:
-        """Inverse of progress: when the move reaches the fraction @s [0, 1]."""
+        """Return when the move reaches the fraction ``s`` in [0, 1] (the inverse of progress) [s]."""
         if self.T <= 0:
             return self.t0
         tau, T = self.tau, self.T
@@ -97,13 +107,14 @@ class TimedMove:
         return self.t0 + T - float(np.sqrt(max(0.0, 2 * (1.0 - s) * tau / v)))
 
     def q_at(self, t: float) -> np.ndarray:
-        """Configuration at time @t [rad]."""
+        """Return the configuration [rad] at time ``t`` [s]."""
         return self.q_from + self.progress(t) * (self.q_to - self.q_from)
 
 
 class RobotTiming:
-    """Timing model of the robot at one speed setting (implements the contracts'
-    RobotTiming protocol).
+    """Timing model of the robot at one speed setting.
+
+    Implements the common.contracts.RobotTiming protocol.
 
     Attributes:
         speed: Relative speed setting (as robot.set_speed_relative).
@@ -115,7 +126,7 @@ class RobotTiming:
 
     def __init__(self, robot, speed: float, command_delay: float = COMMAND_DELAY,
                  send_delay: float = SEND_DELAY) -> None:
-        """Converts the robot's settings into joint units.
+        """Convert the robot's settings into joint units.
 
         Args:
             robot: A ctu_crs CRS93 (offline is fine: CRS93(tty_dev=None)) or
@@ -123,6 +134,9 @@ class RobotTiming:
             speed: Relative speed in [0, 1].
             command_delay: Call -> motion start [s].
             send_delay: How long move_to_q blocks [s].
+
+        Raises:
+            AssertionError: speed is outside [0, 1].
         """
         assert 0.0 <= speed <= 1.0, "speed must be in [0, 1]"
         self.speed = speed
@@ -136,7 +150,9 @@ class RobotTiming:
         self.send_delay = send_delay
 
     def profile(self, dq: np.ndarray) -> tuple[float, float]:
-        """Duration and ramp of a coordinated move.
+        """Return the duration and ramp of a coordinated move.
+
+        The slowest joint's shortest trapezoidal (or triangular) move sets the duration.
 
         Args:
             dq: Joint displacement [rad].
@@ -154,7 +170,7 @@ class RobotTiming:
 
     def move_duration(self, q0: np.ndarray, q1: np.ndarray, speed: float | None = None
                       ) -> float:
-        """Duration of one coordinated move from standstill to standstill.
+        """Return the duration of one coordinated move from standstill to standstill.
 
         Args:
             q0: Start [rad].
@@ -168,23 +184,33 @@ class RobotTiming:
         return self.profile(np.asarray(q1, float) - np.asarray(q0, float))[0]
 
     def path_duration(self, qs) -> float:
-        """Moving through qs one move after another, each from standstill, with a command
-        delay each (how the plan's approach is predicted) [s]."""
+        """Return the time [s] to move through qs one move after another.
+
+        Each move starts from standstill and pays a command delay (how the plan's
+        approach is predicted).
+
+        Args:
+            qs: The configurations in order [rad].
+        """
         qs = [np.asarray(q) for q in qs]
         return sum(self.move_duration(a, b) + self.command_delay for a, b in zip(qs, qs[1:]))
 
     def blends(self, dq_prev: np.ndarray, dq_next: np.ndarray) -> bool:
-        """Whether the next queued move can blend into the previous one.
+        """Return whether the next queued move can blend into the previous one.
 
         Only the direction rule; schedule() also checks that the command arrives
         in time.
+
+        Args:
+            dq_prev: Joint displacement of the previous move [rad].
+            dq_next: Joint displacement of the next move [rad].
         """
         return same_direction(np.asarray(dq_prev, float), np.asarray(dq_next, float))
 
     def schedule(self, q_start: np.ndarray, targets: list[np.ndarray],
                  t_call: float = 0.0, call_times: list[float] | None = None
                  ) -> tuple[list[float], list[TimedMove]]:
-        """Times a sequence of queued move_to_q calls, as the robot executes them.
+        """Time a sequence of queued move_to_q calls, as the robot executes them.
 
         Args:
             q_start: Configuration at rest when the first command is sent [rad].

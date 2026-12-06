@@ -67,7 +67,12 @@ RUNS = paths.RUNS
 
 
 def parse_args() -> argparse.Namespace:
-    """The command line (the images default to a whole turn)."""
+    """Parse the command line.
+
+    Returns:
+        The arguments; ``frames`` defaults to a whole turn (PERCEPTION_SPAN at
+        ``--interval``).
+    """
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--seed", type=int, default=0, help="random placement (simulator)")
@@ -80,7 +85,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--yaw", type=float, default=0.0, help="base yaw [deg] (with --axis)")
     parser.add_argument("--speed", type=float, default=0.5, help="relative robot speed")
     parser.add_argument("--tracker", choices=("camera", "fitted"), default="camera",
-                        help="phase 3: Vojtech's camera tracker or the fitted model alone")
+                        help="phase 3: the camera tracker or the fitted model alone")
     parser.add_argument("--frames", type=int, default=None,
                         help="images for phase 1 (default: a whole turn, PERCEPTION_SPAN "
                              "at --interval)")
@@ -107,11 +112,19 @@ def parse_args() -> argparse.Namespace:
 
 
 def connect_real_robot():
-    """The real CRS93, which must already stand at q_home (homed by hand)."""
+    """Connect to the real CRS93, which must already stand at q_home (homed by hand).
+
+    Returns:
+        The initialised ``ctu_crs.CRS93`` with ``camera_delay`` set.
+
+    Raises:
+        SystemExit: The robot is more than 2 deg away from q_home in some joint.
+    """
     robot = CRS93()
     robot.initialize(home=False)  # never home from a script
     # ctu_crs.CRS93 has no camera_delay (the simulator's attribute): the measured
-    # age of an image when grab_image returns (docs/EXPERIMENTS.md E8).
+    # age of an image when grab_image returns (experiment E8 in the team's notes,
+    # Prokop/docs/EXPERIMENTS.md in the repository).
     from simulation.crs93_sim import CAMERA_DELAY
     robot.camera_delay = CAMERA_DELAY
     if np.abs(robot.get_q() - robot.q_home).max() > np.deg2rad(2):
@@ -120,9 +133,20 @@ def connect_real_robot():
 
 
 def start_simulator(args, log: Log, summary: dict):
-    """The simulator in its own process with the placement spinning: (sim, robot, truth,
-    t_base); the simulator's own start-up does not exist on the real robot, so t_base
-    (the 120 s's start) leaves it out."""
+    """Start the simulator in its own process with the placement spinning.
+
+    The simulator's own start-up does not exist on the real robot, so ``t_base`` (the
+    start of the 120 s) leaves it out.
+
+    Args:
+        args: The parsed command line (seed, axis/offset/yaw, direction, port).
+        log: The run's log.
+        summary: The run summary; the placement is written into it.
+
+    Returns:
+        ``(sim, robot, truth, t_base)``: the SimProcess, its robot interface, the Truth
+        and the monotonic time [s] the 120 s count from.
+    """
     from common.placement import Placement, TaskScene
     from simulation.diagnostics import Truth
     from simulation.sim_process import SimProcess
@@ -150,8 +174,25 @@ def start_simulator(args, log: Log, summary: dict):
 
 def run_phases(args, robot, kin, calibration: Homography, truth, t_base: float, out: Path,
                log: Log, summary: dict) -> None:
-    """The phases in order (up to --stop-after); the camera tracker starts right after
-    perception, so that it is ready by the execution."""
+    """Run the phases in order (up to ``--stop-after``).
+
+    The camera tracker starts right after perception, so that it is ready by the
+    execution.
+
+    Args:
+        args: The parsed command line.
+        robot: The robot interface (real CRS93 or the simulator's proxy).
+        kin: A CRS93 without a device, used for kinematics only.
+        calibration: The camera calibration.
+        truth: The simulator's Truth, or None on the real robot.
+        t_base: Monotonic time [s] the 120 s count from.
+        out: The run folder.
+        log: The run's log.
+        summary: The run summary; every phase records into it.
+
+    Raises:
+        PhaseFailed: A phase failed (the run stops there).
+    """
     camera = None  # the camera tracker, started after perception
     try:
         with phase(log, "Phase 1: turntable model", summary) as rec:
@@ -178,7 +219,7 @@ def run_phases(args, robot, kin, calibration: Homography, truth, t_base: float, 
 
 
 def main() -> None:
-    """The run: the robot or the simulator, the phases, the summary."""
+    """Run one attempt: the robot or the simulator, the phases, the summary."""
     args = parse_args()
     out = RUNS / datetime.now().strftime("%Y%m%d_%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
@@ -204,7 +245,7 @@ def main() -> None:
         run_phases(args, robot, kin, calibration, truth, t_base, out, log, summary)
     except PhaseFailed as error:
         failed = str(error)
-    except KeyboardInterrupt:  # Ctrl+C: recorded as such (it used to say "all phases ran")
+    except KeyboardInterrupt:  # Ctrl+C: recorded as such, not as "all phases ran"
         failed = "interrupted (Ctrl+C)"
     finally:
         summary["result"] = "stopped: " + failed if failed else "all phases ran"

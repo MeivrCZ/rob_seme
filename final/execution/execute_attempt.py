@@ -1,9 +1,12 @@
 """Phase 3: the executor with the camera tracker (frozen for the traversal), and its timing.
 
-The camera tracker (Vojtech's CameraPhaseTracker) is started right after perception
-(start_camera_tracker) so that it is ready by the execution; the executor freezes it
-shortly before the traversal and goes on with the fitted model re-anchored on its last
-angle (FreezingTracker / FreezingExecutor).
+Called by run_solver.py with phase 1's turntable model and phase 2's plan. The camera
+tracker (perception.camera_phase_tracker.CameraPhaseTracker) is started right after
+perception (start_camera_tracker) so that it is ready by the execution; the executor
+freezes it shortly before the traversal and goes on with the fitted model re-anchored
+on its last angle (FreezingTracker / FreezingExecutor). Afterwards the timeline is
+checked against phase 2's prediction and, on the simulator, the traversal is judged
+against the truth (simulation.diagnostics).
 """
 
 from __future__ import annotations
@@ -29,9 +32,17 @@ CAMERA_READY_TIMEOUT = 15.0  # s, the camera tracker must confirm the rotation w
 
 
 def watch_tracker(camera, stop, log=print) -> None:
-    """Logs once when the camera tracker loses the markers (its latest measurement is
-    older than TRACKER_LOST_AFTER: it predicts from the model) and once when it finds
-    them again (CameraPhaseTracker itself is Vojtech's code and is not changed)."""
+    """Log once when the camera tracker loses the markers and once when it finds them again.
+
+    Lost means its latest measurement is older than TRACKER_LOST_AFTER (it then predicts
+    from the model). Runs in a thread, polling every 0.1 s; the watch is kept outside
+    CameraPhaseTracker so that the tracker itself stays unchanged.
+
+    Args:
+        camera: The CameraPhaseTracker.
+        stop: A threading.Event that ends the watch.
+        log: Function for the messages.
+    """
     lost = False
     while not stop.wait(0.1):
         try:
@@ -47,27 +58,37 @@ def watch_tracker(camera, stop, log=print) -> None:
 
 
 class FreezingTracker:
-    """The camera tracker until the traversal starts, then the fitted model re-anchored
-    on the tracker's last angle (the user: over a few seconds of traversal the model
-    alone is accurate enough).
+    """The camera tracker until the traversal starts, then the fitted model re-anchored.
+
+    After the freeze the fitted model is re-anchored on the tracker's last angle: over a
+    few seconds of traversal the model alone is accurate enough.
 
     freeze() stops the camera: nothing needs images during the traversal, so the
     robot's commands do not compete with camera grabs (on the simulator they share one
     link; on the real robot a grab could hold up the interpreter), and late images
-    cannot pull the angle off (docs/PLANNER_EXPERIMENTS.md 9.6).
+    cannot pull the angle off (section 9.6 of the team's notes,
+    Prokop/docs/PLANNER_EXPERIMENTS.md in the repository).
+
+    Attributes:
+        camera: The CameraPhaseTracker.
+        model: The fitted turntable model.
     """
 
     def __init__(self, camera, model: TurntableModel) -> None:
-        """The camera tracker until the freeze, the fitted model after it."""
+        """Wrap the camera tracker; the fitted model takes over at the freeze."""
         self.camera, self.model = camera, model
         self._frozen: ModelTracker | None = None
 
     def estimate(self):
-        """The camera's estimate, or the frozen model's after the freeze."""
+        """Return the camera's estimate, or the frozen model's after the freeze."""
         return self._frozen.estimate() if self._frozen is not None else self.camera.estimate()
 
     def freeze(self):
-        """Switches to the model; returns the camera's last estimate."""
+        """Switch to the model and stop the camera.
+
+        Returns:
+            The camera's last estimate (PhaseEstimate), the model's new anchor.
+        """
         est = self.camera.estimate()
         self._frozen = ModelTracker(replace(self.model, theta_ref=est.theta, t_ref=est.t))
         self.camera.__exit__(None, None, None)  # stops the camera thread
@@ -75,18 +96,31 @@ class FreezingTracker:
 
 
 class FreezingExecutor(Executor):
-    """Executor that freezes a FreezingTracker LEAD before the traversal starts, at the
-    start of the final wait, unconditionally (stopping the camera waits for the grab in
-    progress, up to 0.2 s: done at the start would delay step 0). An earlier version
-    froze only if the re-estimated start was within LEAD + 0.05 s, which an estimate
-    jumping when the markers were lost and found skipped: the traversal then ran on
-    the live camera tracker and aborted on its uncertainty (batch seed 5)."""
+    """Executor that freezes a FreezingTracker LEAD before the traversal starts.
+
+    The freeze happens at the start of the final wait, unconditionally (stopping the
+    camera waits for the grab in progress, up to 0.2 s: done at the start it would
+    delay step 0). Freezing only if the re-estimated start was within LEAD + 0.05 s
+    was skipped when the estimate jumped as the markers were lost and found: the
+    traversal then ran on the live camera tracker and aborted on its uncertainty
+    (batch seed 5).
+
+    Attributes:
+        no_traversal: ``--stop-before-traversal``: approach, wait, then back to q_home.
+        t_ready: When the wait for the start angle began [s], or None.
+        t_go: The traversal's start [s], or None.
+        approach_s: The approach's measured duration [s], or None.
+    """
 
     no_traversal = False  # --stop-before-traversal: approach, wait, then back to q_home
     t_ready = t_go = approach_s = None  # the timeline, for phase 3's timing check
 
     def run(self) -> ExecutionResult:
-        """The execution; with no_traversal: the approach, the wait, back to q_home."""
+        """Run the execution; with no_traversal: the approach, the wait, back to q_home.
+
+        Returns:
+            The result (with no_traversal: success once back at q_home).
+        """
         if not self.no_traversal:
             return super().run()
         if not self.plan.feasible:
@@ -105,9 +139,11 @@ class FreezingExecutor(Executor):
         return ExecutionResult(True, "stopped before the traversal", t_end=self.clock())
 
     def approach(self) -> None:
-        """The approach, timed against the model predicted_end uses (to set EXEC_OVERHEAD
-        from the lab runs: phase 3's time before the wait = the camera's start-up, logged
-        by execute_attempt, + this)."""
+        """Run the approach, timed against the timing model phase 2's prediction uses.
+
+        Logged to set EXEC_OVERHEAD from the lab runs: phase 3's time before the wait is
+        the camera's start-up (logged by execute_attempt) plus this.
+        """
         path = [np.asarray(self.robot.get_q())] + [np.asarray(q) for q in self.plan.approach] \
             + [np.asarray(self.plan.q_start)]
         model_s = self.timing.path_duration(path)
@@ -118,14 +154,22 @@ class FreezingExecutor(Executor):
                  f"model {model_s:.2f} s)")
 
     def wait_for_phase(self) -> float:
-        """Waits for the start angle, recording when it was ready and the start."""
+        """Wait for the start angle, recording when the wait began and the start.
+
+        Returns:
+            The start time of the traversal [s].
+        """
         self.t_ready = self.clock()
         t_go = self.wait_for_phase_inner()
         self.t_go = t_go
         return t_go
 
     def wait_for_phase_inner(self) -> float:
-        """Waits until the start, a fresh angle if stale, then freezes the tracker."""
+        """Wait until the start (another turn for a fresh angle if stale), then freeze the tracker.
+
+        Returns:
+            The start time of the traversal [s], from the frozen model.
+        """
         t_go = self.next_start_time(self.clock() + LEAD)
         self.log(f"Waiting {t_go - self.clock():.1f} s for the turntable phase")
         self._sleep_until(t_go - LEAD)
@@ -139,10 +183,19 @@ class FreezingExecutor(Executor):
         return t_go
 
     def _wait_for_fresh_angle(self, t_go: float) -> float:
-        """A stale last angle (the markers hidden before the start; lab 2026-11-27: up to
-        11 s old, the runs with the largest phase errors): wait another turn for a
-        fresh one if the attempt still ends in time (user, 2026-11-28); the waiting
-        pose is clear of the whole turn's swept volume. Returns the start time."""
+        """Wait up to STALE_EXTRA_TURNS more turns while the camera's last angle is stale.
+
+        A stale last angle means the markers were hidden before the start (at the lab on
+        2026-11-27 up to 11 s old, the runs with the largest phase errors). Another turn
+        is waited only if the attempt still ends in time; the waiting pose is clear of
+        the whole turn's swept volume.
+
+        Args:
+            t_go: The planned start of the traversal [s].
+
+        Returns:
+            The start time [s], a turn later per turn waited.
+        """
         for _ in range(STALE_EXTRA_TURNS):
             if not isinstance(self.tracker, FreezingTracker):
                 break
@@ -164,13 +217,22 @@ class FreezingExecutor(Executor):
 
 
 def start_camera_tracker(robot, model: TurntableModel, calibration: Homography):
-    """Vojtech's CameraPhaseTracker on the fitted model, started (its thread grabbing).
+    """Start the CameraPhaseTracker on the fitted model (its thread grabbing).
 
     run_solver starts it right after perception, so that it is ready by the execution:
     its start-up (confirming the rotation in new images: up to its 15 s timeout when the
     markers are hidden) was the largest and least predictable part of phase 3's time
-    before the wait (lab 2026-11-27; user, 2026-11-28). The camera and the robot are
-    idle while planning runs in the worker processes."""
+    before the wait (lab, 2026-11-27). The camera and the robot are idle while planning
+    runs in the worker processes.
+
+    Args:
+        robot: The robot interface (grab_image, camera_delay).
+        model: The fitted turntable model.
+        calibration: The camera calibration.
+
+    Returns:
+        The running CameraPhaseTracker (stop it with ``__exit__``).
+    """
     from perception.advanced_aruco import AdvancedArucoFinder
     from perception.camera_phase_tracker import CameraPhaseTracker
     camera = CameraPhaseTracker(AdvancedArucoFinder(ArucoBlockDetector(), calibration, model),
@@ -181,8 +243,13 @@ def start_camera_tracker(robot, model: TurntableModel, calibration: Homography):
 
 @dataclass
 class TrackerSet:
-    """Phase 3's phase tracker, the camera tracker behind it (or None) and the event
-    that stops the lost/found watcher (or None)."""
+    """Phase 3's trackers.
+
+    Attributes:
+        tracker: The phase tracker the executor uses.
+        camera: The camera tracker behind it, or None.
+        watch_stop: The event that stops the lost/found watcher, or None.
+    """
 
     tracker: object
     camera: object | None
@@ -191,8 +258,26 @@ class TrackerSet:
 
 def make_tracker(robot, model: TurntableModel, tracker_kind: str, calibration, camera,
                  log: Log, record: dict) -> TrackerSet:
-    """The camera tracker (waited for until ready, watched for lost markers, frozen for
-    the traversal) or the fitted model alone."""
+    """Set up phase 3's tracker: the camera tracker or the fitted model alone.
+
+    The camera tracker is waited for until ready, watched for lost markers and frozen
+    for the traversal.
+
+    Args:
+        robot: The robot interface.
+        model: The fitted turntable model.
+        tracker_kind: "camera" or anything else for the fitted model alone.
+        calibration: The camera calibration (to start the camera tracker).
+        camera: A camera tracker already running, or None to start one here.
+        log: The run's log.
+        record: The phase's record (the camera's wait is recorded).
+
+    Returns:
+        The trackers.
+
+    Raises:
+        PhaseFailed: The camera tracker did not confirm the rotation in time.
+    """
     if tracker_kind != "camera":
         log("P3.1: tracker = ModelTracker(fitted model)  [no updates]")
         return TrackerSet(ModelTracker(model), None, None)
@@ -216,12 +301,33 @@ def execute_attempt(robot, model: TurntableModel, plan: Plan, path: PuzzlePath, 
                     calibration: Homography | None = None, out: Path | None = None,
                     t_base: float = 0.0, camera=None, prediction: Prediction | None = None,
                     no_traversal: bool = False) -> ExecutionResult:
-    """Executor with a tracker; then, on the simulator, the hoop vs the true puzzle.
+    """Run phase 3: the executor with a tracker; then, on the simulator, the hoop vs the true puzzle.
 
-    camera: a CameraPhaseTracker already running (start_camera_tracker); else started here.
-    prediction: phase 2's timing of the plan: the timeline is checked against it
-    (EXEC_OVERHEAD).
-    no_traversal: --stop-before-traversal (approach, wait, back to q_home)."""
+    Args:
+        robot: The robot interface.
+        model: Phase 1's turntable model.
+        plan: Phase 2's plan.
+        path: The fine path along the wire (the simulator's judge).
+        log: The run's log.
+        truth: The simulator's Truth, or None on the real robot.
+        record: The phase's record in the run summary.
+        tracker_kind: "camera" or "fitted".
+        calibration: The camera calibration (for the camera tracker).
+        out: The run folder (diagnostics); default paths.RUNS.
+        t_base: Monotonic time [s] the 120 s count from.
+        camera: A CameraPhaseTracker already running (start_camera_tracker); else
+            started here.
+        prediction: Phase 2's timing of the plan: the timeline is checked against it
+            (EXEC_OVERHEAD).
+        no_traversal: ``--stop-before-traversal`` (approach, wait, back to q_home).
+
+    Returns:
+        The executor's result.
+
+    Raises:
+        PhaseFailed: The executor raised (e.g. a collision on the simulator) or did
+            not succeed.
+    """
     probe = None
     if truth is not None:
         from simulation.diagnostics import ExecutionProbe
@@ -251,7 +357,22 @@ def execute_attempt(robot, model: TurntableModel, plan: Plan, path: PuzzlePath, 
 
 def stop_and_report(robot, plan: Plan, path: PuzzlePath, result, executor, trackers: TrackerSet,
                     probe, truth, no_traversal: bool, out: Path, log: Log, record: dict) -> None:
-    """After the execution: the trackers stopped, then on the simulator the diagnostics."""
+    """Stop the trackers after the execution, then, on the simulator, report the diagnostics.
+
+    Args:
+        robot: The robot interface.
+        plan: The plan.
+        path: The fine path along the wire.
+        result: The executor's result, or None if it raised.
+        executor: The executor.
+        trackers: Phase 3's trackers.
+        probe: The simulator's ExecutionProbe, or None.
+        truth: The simulator's Truth, or None.
+        no_traversal: No diagnostics without a traversal.
+        out: The run folder (the report and execution.pkl go there).
+        log: The run's log.
+        record: The phase's record.
+    """
     if probe is not None:
         probe.stop()
     if trackers.camera is not None:
@@ -260,7 +381,7 @@ def stop_and_report(robot, plan: Plan, path: PuzzlePath, result, executor, track
     if probe is not None and not no_traversal:
         probe.report(robot, plan, result, log, out)
         probe.dump(robot, plan, result, executor, out / "execution.pkl")
-        log(f"  saved for experiments/execution_replay.py: {out / 'execution.pkl'}")
+        log(f"  saved for Prokop/experiments/execution_replay.py: {out / 'execution.pkl'}")
     if truth is not None and not no_traversal:
         from simulation.diagnostics import evaluate_traversal
         evaluate_traversal(robot, path, executor.t_attempt,
@@ -269,7 +390,15 @@ def stop_and_report(robot, plan: Plan, path: PuzzlePath, result, executor, track
 
 def log_result(result: ExecutionResult, t_base: float, no_traversal: bool, log: Log,
                record: dict) -> None:
-    """The execution's outcome and when it ended, logged and recorded."""
+    """Log and record the execution's outcome and when it ended.
+
+    Args:
+        result: The executor's result.
+        t_base: Monotonic time [s] the 120 s count from.
+        no_traversal: Whether it was a run without the traversal.
+        log: The run's log.
+        record: The phase's record.
+    """
     record.update(success=result.success, reason=result.reason, steps_sent=len(result.steps))
     if result.t_end is None:
         return
@@ -284,9 +413,19 @@ def log_result(result: ExecutionResult, t_base: float, no_traversal: bool, log: 
 
 def timeline_check(executor, prediction: Prediction | None, t_base: float, log: Log,
                    record: dict) -> None:
-    """Phase 3's timeline against phase 2's prediction: the time before the wait beyond
-    the modelled approach (what EXEC_OVERHEAD stands for) and the real start vs the
-    predicted one (a whole turn = the start angle missed)."""
+    """Check phase 3's timeline against phase 2's prediction (logged and recorded).
+
+    Compares the time before the wait beyond the modelled approach (what EXEC_OVERHEAD
+    stands for) and the real start with the predicted one (a whole turn off means the
+    start angle was missed).
+
+    Args:
+        executor: The FreezingExecutor after its run.
+        prediction: Phase 2's prediction, or None (no check).
+        t_base: Monotonic time [s] the 120 s count from.
+        log: The run's log.
+        record: The phase's record.
+    """
     if prediction is None or executor.t_ready is None:
         return
     ready = executor.t_ready - t_base

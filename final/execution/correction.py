@@ -1,4 +1,4 @@
-"""Task P3.4: correcting planned configurations for the puzzle's actual rotation.
+"""Correcting planned configurations for the puzzle's actual rotation (phase 3, task P3.4).
 
 When the turntable is at theta_planned + dtheta at the moment the robot arrives,
 the whole planned hoop target is rotated by dtheta about the turntable's vertical
@@ -6,8 +6,9 @@ axis: T_corrected = Rz_axis(dtheta) @ fk(q_planned). The hoop roll follows
 automatically. The corrected configuration is found by numerical IK seeded with
 the planned one, so it stays on the planned branch.
 
-The numerical IK (lab 5, damped least squares with the lab-4 finite-difference
-Jacobian) is Natka's plan_ik.ik_numerical.
+The numerical IK (damped least squares with a finite-difference Jacobian, as in
+labs 4 and 5) is common.ik.ik_numerical. The executor (execution.executor) calls
+this for every step it sends.
 
 Example:
     ::
@@ -25,7 +26,7 @@ MAX_JOINT_CHANGE = np.deg2rad(20.0)  # rad, largest accepted change of any joint
 
 
 def rotation_about_axis(axis_xy: np.ndarray, dtheta: float) -> np.ndarray:
-    """Rotation by @dtheta about the vertical axis through @axis_xy.
+    """Return the rotation by ``dtheta`` about the vertical axis through ``axis_xy``.
 
     Args:
         axis_xy: The turntable axis on the table [m].
@@ -43,7 +44,7 @@ def rotation_about_axis(axis_xy: np.ndarray, dtheta: float) -> np.ndarray:
 
 def correct_for_rotation(robot, q_planned: np.ndarray, dtheta: float,
                          axis_xy: np.ndarray) -> tuple[np.ndarray, bool]:
-    """Configuration reaching the planned hoop target rotated with the turntable.
+    """Find the configuration reaching the planned hoop target rotated with the turntable.
 
     Args:
         robot: CRS93 / CRS93Sim (fk, in_limits).

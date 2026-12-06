@@ -1,4 +1,8 @@
-"""A run's log and phases: the log file, the phase wrapper, number formatting."""
+"""A run's log and phases: the log file, the phase wrapper, number formatting.
+
+Used by run_solver.py and every phase: ``phase`` wraps a phase so that any failure
+is logged, recorded in the run summary and turned into PhaseFailed, which stops the run.
+"""
 
 from __future__ import annotations
 
@@ -15,14 +19,18 @@ class PhaseFailed(RuntimeError):
 
 
 class Log:
-    """Prints and writes to the run's log file."""
+    """Print and write to the run's log file.
+
+    Attributes:
+        file: The open log file (text, UTF-8).
+    """
 
     def __init__(self, path: Path) -> None:
-        """Opens the log file."""
+        """Open (truncate) the log file at ``path``."""
         self.file = path.open("w", encoding="utf-8")
 
     def __call__(self, *parts) -> None:
-        """Prints the parts and appends them to the log."""
+        """Print the parts, joined by spaces, and append them to the log."""
         text = " ".join(str(p) for p in parts)
         print(text, flush=True)
         self.file.write(text + "\n")
@@ -30,23 +38,36 @@ class Log:
 
 
 def mm(x) -> str:
-    """x [m] as millimetres."""
+    """Format a length x [m] as millimetres."""
     return f"{1000 * float(x):.1f} mm"
 
 
 def deg(x) -> str:
-    """x [rad] as signed degrees."""
+    """Format an angle x [rad] as signed degrees."""
     return f"{np.rad2deg(float(x)):+.2f} deg"
 
 
 def wrap(a: float) -> float:
-    """Angle a wrapped to (-pi, pi]."""
+    """Return the angle a [rad] wrapped to (-pi, pi]."""
     return float(np.arctan2(np.sin(a), np.cos(a)))
 
 
 @contextlib.contextmanager
 def phase(log: Log, name: str, summary: dict):
-    """Runs a phase: header, duration, and any exception turned into PhaseFailed."""
+    """Run a phase: header, duration, and any exception turned into PhaseFailed.
+
+    Args:
+        log: The run's log.
+        name: The phase's name (the header and the key in the summary).
+        summary: The run summary; the phase's record goes to ``summary["phases"][name]``.
+
+    Yields:
+        The phase's record (a dict the phase may add its results to); ``ok``,
+        ``reason`` and ``seconds`` are filled in here.
+
+    Raises:
+        PhaseFailed: The phase raised anything (the original exception is chained).
+    """
     log(f"\n=== {name} ===")
     t0 = time.monotonic()
     record = summary.setdefault("phases", {}).setdefault(name, {})

@@ -1,7 +1,15 @@
-"""Phase 1: images of the spinning puzzle -> base measurements -> the turntable model.
+"""Phase 1 (perception): images of the spinning puzzle -> base measurements -> turntable model.
 
-Also the camera calibration's helpers: its error (for the margins) and the simulator's
-exact calibration.
+The robot's camera takes a timed series of images over (most of) a turn of the
+turntable. In every image the ArUco markers on the base are detected
+(`perception.aruco_block_detector`) and mapped to the robot's XY plane at marker height
+with the camera calibration (`perception.homography`), giving a `BaseMeasurement`
+(position, yaw, exposure time). `perception.turntable_orbit.fit_orbit` then fits a
+constant angular speed and a circle through them: the `TurntableModel` that phase 2
+plans with.
+
+Also the camera calibration's helpers: its error in the table plane (which feeds the
+planning margins) and the simulator's exact calibration.
 """
 
 from __future__ import annotations
@@ -19,12 +27,19 @@ from perception.homography import Homography
 from perception.turntable_orbit import (MARKER_HEIGHT_ABOVE_TABLE_M, OrbitFit, capture_series,
                                         draw_orbit, fit_orbit, measure_base)
 
-MIN_DETECTIONS = 4  # the orbit fit needs at least this many measurements
+MIN_DETECTIONS = 4  # the orbit fit needs at least this many measurements (turntable_orbit.MIN_SAMPLES)
 
 
 def calibration_sd(calibration: Homography) -> float:
-    """The calibration's error in the table plane [m]: its RMS on the held-out points
-    (Homography.validate); 0 without held-out points (the simulator's exact one)."""
+    """Return the calibration's error in the table plane.
+
+    Args:
+        calibration: The fitted camera calibration.
+
+    Returns:
+        The XY reconstruction RMS on the held-out points (`Homography.validate`) [m];
+        0 when there are no held-out points (e.g. the simulator's exact calibration).
+    """
     try:
         check = calibration.validate()
     except Exception:  # noqa: BLE001 - no held-out points / no samples
@@ -35,10 +50,14 @@ def calibration_sd(calibration: Homography) -> float:
 
 
 def simulated_calibration() -> Homography:
-    """3x4 camera matrix fitted to the simulator's camera model (camera.Camera).
+    """Fit the 3x4 camera matrix to the simulator's camera model (`simulation.camera.Camera`).
 
-    The same as Vojtech's Mainframe `simulated_homography` (a stand-in for the
-    calibration from hoop images): the "calibration" of a perfect camera.
+    The simulator's stand-in for the calibration from hoop images: the "calibration"
+    of a perfect camera, from exact projections of a 4x4 grid on three levels over the
+    work area, without held-out points or RANSAC.
+
+    Returns:
+        The fitted calibration.
     """
     from simulation.camera import Camera
     camera = Camera()
@@ -52,7 +71,28 @@ def simulated_calibration() -> Homography:
 
 def perceive_turntable(robot, calibration: Homography, count: int, interval: float,
                        out: Path, log: Log, truth, record: dict) -> PerceptionResult:
-    """Images of the spinning puzzle -> BaseMeasurements -> TurntableModel."""
+    """Run phase 1: images of the spinning puzzle -> BaseMeasurements -> TurntableModel.
+
+    Saves every frame and an image of the fitted orbit (orbit.png) in @out.
+
+    Args:
+        robot: The robot or the simulator (`grab_image()`, `camera_delay` [s]).
+        calibration: The camera calibration.
+        count: Number of images.
+        interval: Time between the images [s].
+        out: Directory for the images.
+        log: The run's log.
+        truth: The simulator's truth (`simulation.diagnostics`) to compare with, or
+            None on the real robot.
+        record: The run record; the detections, the model and the fit residuals are
+            added to it.
+
+    Returns:
+        The turntable model with its residuals [m], [rad] and the exposure times [s].
+
+    Raises:
+        PhaseFailed: Fewer than MIN_DETECTIONS images showed the markers.
+    """
     marker_z = calibration.table_z_m + MARKER_HEIGHT_ABOVE_TABLE_M
     measurements, image = measure_frames(robot, calibration, marker_z, count, interval, out,
                                          log, truth, record)
@@ -75,7 +115,26 @@ def perceive_turntable(robot, calibration: Homography, count: int, interval: flo
 def measure_frames(robot, calibration: Homography, marker_z: float, count: int,
                    interval: float, out: Path, log: Log, truth, record: dict
                    ) -> tuple[list[BaseMeasurement], np.ndarray | None]:
-    """The image series: each frame saved, the base measured (and judged by the truth)."""
+    """Capture the image series and measure the base in every frame.
+
+    Each frame is saved as frame_NN.png in @out; with @truth, every measurement's error
+    is logged and the maxima recorded.
+
+    Args:
+        robot: The robot or the simulator (`grab_image()`, `camera_delay` [s]).
+        calibration: The camera calibration.
+        marker_z: Height of the marker plane in the robot frame [m].
+        count: Number of images.
+        interval: Time between the images [s].
+        out: Directory for the images.
+        log: The run's log.
+        truth: The simulator's truth, or None.
+        record: The run record ("detections", "measurement_error").
+
+    Returns:
+        The measurements (frames without markers skipped) and the last image (None if
+        there was none).
+    """
     detector = ArucoBlockDetector()
     measurements: list[BaseMeasurement] = []
     xy_err, yaw_err, image = [], [], None
@@ -105,7 +164,13 @@ def measure_frames(robot, calibration: Homography, marker_z: float, count: int,
 
 
 def log_fit(fit: OrbitFit, log: Log, record: dict) -> None:
-    """The fitted model: logged and recorded."""
+    """Log the fitted model and add it to the run record (key "model").
+
+    Args:
+        fit: The orbit fit.
+        log: The run's log.
+        record: The run record.
+    """
     model = fit.model
     log(f"  axis {np.round(model.axis_xy, 4)}, offset {np.round(model.base_offset, 4)} "
         f"(r = {mm(fit.radius_m)}), base_yaw {deg(model.base_yaw)}, direction {model.direction:+d}, "

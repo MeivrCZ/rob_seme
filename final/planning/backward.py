@@ -1,6 +1,7 @@
-"""The spinning puzzle planned backwards in time from an end angle (user design, 2026-11-25).
+"""The spinning puzzle planned backwards in time from an end angle.
 
-The robot can wait only at the start (checkpoint 0), so the free end of the problem
+Phase 2 (planning): planning.spinning runs plan_backward for several end angles, one
+process each. The robot can wait only at the start (checkpoint 0), so the free end of the problem
 is the start, and the hard part (the end of the bend, the vertical run, the stem: the
 turning top bar meets the forearm there) is at the end. So the search runs BACKWARDS
 in time: it starts from the ring in the stem at t = 0 with the puzzle at an end angle
@@ -10,7 +11,7 @@ puzzle's angle there IS the start angle (the robot waits for it). Moves are
 time-symmetric, so the same timing model and checks apply. Checkpoints fix only the
 ring's position (the roll is free).
 
-Between two checkpoints: binary subdivision (user design, 2026-11-26). The straight
+Between two checkpoints: binary subdivision. The straight
 joint move between the ends of a stretch of wire; if it collides, its midpoint's ring
 pose (the SE(3) geodesic midpoint relative to the puzzle) is projected perpendicularly
 onto the wire (within the stretch), a stop is put there (position-only IK closest to
@@ -20,6 +21,13 @@ new time). Every accepted piece is one straight joint move: a polyline through t
 wire (space and time), refined only where a straight move cannot follow it. A stretch
 that cannot be done from one start candidate is retried from the next (the retries
 after a backtrack continue with the next ones).
+
+The search is deterministic (no random numbers): the same inputs give the same plan,
+unless the wall-clock limit BW_TOTAL_LIMIT cuts it short.
+The experiment switches (ANALYTIC_RING, BISECT_TIME_CONVERGE) and the diagnostic
+hooks (PASS_LOG, BISECT_LOG, TIME_RESIDUAL_LOG, ROOTS_LOG, ROOT_TRY_LOG, BW_ROOT_HINT)
+are off by default; the team's notes (Prokop/docs/PLANNER_EXPERIMENTS.md in the
+repository, section 9) describe the experiments made with them.
 """
 
 from __future__ import annotations
@@ -36,7 +44,9 @@ from planning.moves import TraversalResult, check_moves, waits_free
 from planning.soft_collision import SoftScene
 from planning.wire import ENTRIES, checkpoint_arclengths, end_pose_ok, wire_frame_at, wire_path
 
-ANALYTIC_RING = False  # the ring against the bar in closed form (soft_collision; 9.12)
+# Experiment switch, off by default: the ring against the bar in closed form
+# (SoftScene(analytic_ring=True)); tried and kept off (PLANNER_EXPERIMENTS.md 9.12).
+ANALYTIC_RING = False
 BW_ROOTS = 3  # final configurations tried per end angle
 BW_TOTAL_LIMIT = 120.0  # s, per end angle
 BW_TILT = np.deg2rad(20.0)  # rad, the default ring tilt at a checkpoint (any roll)
@@ -44,11 +54,13 @@ BW_END_CHECKED = 40  # final configurations (most clearance first) checked for w
 BW_END_STEP = np.deg2rad(5.0)  # rad, angle step of that check (a full turn)
 BISECT_DEPTH = 8  # binary subdivision levels at most (a safety cap)
 BISECT_MIN_SPACING = 0.010  # m of wire: a piece shorter than this is not split again
-# (user: a smallest distance between the stops instead of a fixed depth; a 10 mm piece
+# (a smallest distance between the stops instead of a fixed depth; a 10 mm piece
 # of the R50 bend is within s^2 / 8R = 0.25 mm of its chord)
 # The time of a pose in the subdivision depends on its own move (solve_at's fixed point):
 BISECT_TIME_ROUNDS = 2  # rounds of (time from the move, IK at that time)
-BISECT_TIME_CONVERGE = False  # instead: until a further correction moves the ring < TOL
+# Experiment switch, off by default: iterate the fixed point until a further time
+# correction moves the ring less than BISECT_TIME_TOL (at most BISECT_TIME_MAX_ROUNDS).
+BISECT_TIME_CONVERGE = False
 BISECT_TIME_TOL = 0.0005  # m
 BISECT_TIME_MAX_ROUNDS = 20
 BISECT_WIDE_TILT = np.deg2rad(50.0)  # rad, the grid fallback's largest tilt (every direction; as TILTS)
@@ -62,19 +74,50 @@ ARRIVALS = 3  # different arrivals tried at a checkpoint before backtracking fur
 BISECT_ALTERNATIVES = ARRIVALS  # start candidates tried per checkpoint (the retries)
 DIFFERENT = (0.3, np.deg2rad(10.0))  # s, rad: an arrival this different is a new one
 
-# Diagnostics hooks (all off): set to callables to watch the search.
-PASS_LOG = None  # a line per stretch tried
-BISECT_LOG = None  # a line per subdivision failure
-TIME_RESIDUAL_LOG = None  # the ring's offset from its wire point at its time [m]
-ROOTS_LOG = None  # the ranked final configurations
-ROOT_TRY_LOG = None  # (index, q_root) when a root is tried
-BW_ROOT_HINT = None  # a configuration: the root nearest to it is tried first
+# Diagnostic hooks, all off by default: set to callables (e.g. print) to watch the
+# search; they do not change it. BW_ROOT_HINT does: it reorders the roots (experiments).
+PASS_LOG = None  # called with a line per stretch tried
+BISECT_LOG = None  # called with a line per subdivision failure
+TIME_RESIDUAL_LOG = None  # called with the ring's offset from its wire point at its time [m]
+ROOTS_LOG = None  # called with the ranked final configurations
+ROOT_TRY_LOG = None  # called with (index, q_root) when a root is tried
+BW_ROOT_HINT = None  # a configuration [rad]: the root nearest to it is tried first
 
 
 @dataclass
 class BackwardSearch:
     """What one backward search shares: the scene and the timing, the wire laid out
-    from the largest entry, the orientations, the result being built."""
+    from the largest entry, the orientations, the result being built.
+
+    Times are relative to the end: t = 0 at the final checkpoint, earlier poses at
+    t < 0.
+
+    Attributes:
+        kin: The robot's kinematics (ctu_crs.CRS93).
+        timing: The robot's timing model.
+        model: The perceived turntable model.
+        theta_end: Turntable angle at the end (t = 0) [rad].
+        scene: The soft model of the scene.
+        face: Leading side of the hoop (-1 or 1, common.hoop_pose.FACES).
+        q_lo, q_hi: The joint limits shrunk by the joint margin [rad].
+        entry: The largest entry distance (the wire is laid out from it) [m].
+        stops: The possible checkpoints 0: (entry distance [m], arclength [m]), nearest first.
+        path: The checkpoints (from the largest entry).
+        arclength: Distance along the wire of every checkpoint [m].
+        grid: The orientation grid (roll, tilt, tilt direction) [rad].
+        rolls: The rolls about the ring axis tried [rad].
+        roll_R: The rotation about z of every roll.
+        wide: The grid's orientations up to BISECT_WIDE_TILT, one roll each.
+        to_ring: The ring (hoop_center) in the flange frame.
+        flange_of_ring: Its inverse.
+        wire_s: The wire's samples for the projection, every BISECT_WIRE_STEP [m].
+        wire_pts: Their points, puzzle frame (n, 3) [m].
+        orient0: The default orientation recorded per checkpoint.
+        result: The result being built.
+        stats: Counts: "pieces" (straight moves accepted), "fallback",
+            "early_backtracks".
+        fail: Why the last subdivision failed ("start": no start pose), or None.
+    """
 
     kin: object
     timing: object
@@ -85,7 +128,7 @@ class BackwardSearch:
     q_lo: np.ndarray
     q_hi: np.ndarray
     entry: float
-    stops: list[tuple[float, float]]  # (entry distance, arclength), nearest first
+    stops: list[tuple[float, float]]
     path: PuzzlePath
     arclength: np.ndarray
     grid: np.ndarray
@@ -96,19 +139,35 @@ class BackwardSearch:
     flange_of_ring: np.ndarray
     wire_s: np.ndarray
     wire_pts: np.ndarray
-    orient0: np.ndarray  # the default orientation recorded per checkpoint
+    orient0: np.ndarray
     result: TraversalResult
     stats: dict = field(default_factory=lambda: {"pieces": 0, "fallback": 0,
                                                  "early_backtracks": 0})
-    fail: str | None = None  # why the last subdivision failed ("start": no start pose)
+    fail: str | None = None
 
     @staticmethod
     def create(kin, timing, model: TurntableModel, theta_end: float, bend_points: int,
                scene: SoftScene | None, face: int, joint_margin: float) -> "BackwardSearch":
-        """Sets up the search. The wire is laid out from the LARGEST entry: checkpoint 0
-        may be any of the entry distances (the ring leaves the bar back along the
-        straight top-bar axis; the start angle, which decides where a pose can wait, is
-        known only at the end)."""
+        """Sets up the search.
+
+        The wire is laid out from the LARGEST entry: checkpoint 0 may be any of the
+        entry distances (the ring leaves the bar back along the straight top-bar
+        axis; the start angle, which decides where a pose can wait, is known only at
+        the end).
+
+        Args:
+            kin: The robot's kinematics.
+            timing: The robot's timing model.
+            model: The perceived turntable model.
+            theta_end: Turntable angle at the end [rad].
+            bend_points: Checkpoints on the bend (its two ends included).
+            scene: The soft model of the scene, or None (a restricted one is built).
+            face: Leading side of the hoop.
+            joint_margin: Room every configuration keeps from the joint limits [rad].
+
+        Returns:
+            The search.
+        """
         scene = scene or SoftScene(model, restricted=True, analytic_ring=ANALYTIC_RING)
         grid = orientation_grid()
         to_ring = ring_in_flange()
@@ -142,23 +201,32 @@ class BackwardSearch:
         """Whether q is within the joint limits shrunk by the margin."""
         return bool(np.all(q >= self.q_lo) and np.all(q <= self.q_hi))
 
-    def angle(self, t: float) -> float:  # t <= 0, the end at t = 0
-        """Turntable angle at time t (t <= 0; the end at t = 0)."""
+    def angle(self, t: float) -> float:
+        """Returns the turntable angle [rad] at time t [s] (t <= 0; the end at t = 0)."""
         return self.theta_end + self.model.direction * self.model.omega * t
 
     def duration(self, a, b):
-        """Duration of the move a -> b [s]."""
+        """Returns the duration [s] of the move a -> b [rad]."""
         return self.timing.move_duration(a, b)
 
-    def move_free(self, a, b, t):  # a -> b starting at t (forward in time)
-        """Whether the move a -> b starting at t (forward in time) is collision free."""
+    def move_free(self, a, b, t):
+        """Checks whether the move a -> b [rad] starting at t [s] (forward in time) is
+        collision free (continuously, check_moves)."""
         check = check_moves(self.scene, lambda s: self.angle(t + s), self.model.omega,
                             self.timing, np.array([a, b]), np.array([-1, 0]))[0][0]
         return not check.hits
 
     def waiting_entry(self, q, t):
-        """The entry distance whose checkpoint 0 the ring is on, if q can wait there
-        (clear of the swept volume); else None."""
+        """Finds the entry distance whose checkpoint 0 the ring is at, if q can wait there.
+
+        Args:
+            q: Configuration [rad].
+            t: Its time [s].
+
+        Returns:
+            The entry distance [m] if the ring is within AT_CHECKPOINT of one of the
+            checkpoints 0 and q is a waiting pose (waits_free); else None.
+        """
         ring = self.kin.fk(q) @ self.to_ring
         P = self.model.puzzle_T(self.angle(t))
         for e, s0 in self.stops:
@@ -170,9 +238,18 @@ class BackwardSearch:
     # --- the subdivision ---
 
     def project(self, ring_world, t, s_lo, s_hi) -> float:
-        """Arclength of the foot of the perpendicular from the ring centre onto the
-        wire within (s_lo, s_hi); the middle of the stretch if the closest point is
-        at an end of it (no foot inside: the subdivision would stall)."""
+        """Projects the ring centre perpendicularly onto the wire within (s_lo, s_hi).
+
+        Args:
+            ring_world: The ring centre, robot frame [m].
+            t: Its time [s] (the puzzle's angle).
+            s_lo, s_hi: The stretch [m of wire].
+
+        Returns:
+            The arclength [m] of the foot of the perpendicular; the middle of the
+            stretch if the closest sample is at an end of it (no foot inside: the
+            subdivision would stall).
+        """
         local = (np.linalg.inv(self.model.puzzle_T(self.angle(t)))
                  @ np.append(ring_world, 1.0))[:3]
         inside = (self.wire_s > s_lo + BISECT_END_GAP) & (self.wire_s < s_hi - BISECT_END_GAP)
@@ -185,21 +262,38 @@ class BackwardSearch:
         return float(self.wire_s[best])
 
     def ring_in_puzzle(self, q, t) -> np.ndarray:
-        """The ring's pose in the puzzle frame for q at time t."""
+        """Returns the ring's pose (hoop_center) in the puzzle frame for q [rad] at time t [s]."""
         return np.linalg.inv(self.model.puzzle_T(self.angle(t))) @ self.kin.fk(q) @ self.to_ring
 
     def carried(self, q_next, t_next, s_next, s_point) -> np.ndarray:
-        """q_next's ring orientation (puzzle frame) carried along the wire to s_point
-        (turned with the wire's tangent)."""
+        """Carries q_next's ring orientation (puzzle frame) along the wire to s_point.
+
+        The orientation is turned with the wire's frame from s_next to s_point.
+
+        Args:
+            q_next: Configuration [rad].
+            t_next: Its time [s].
+            s_next: Its arclength [m].
+            s_point: The arclength to carry it to [m].
+
+        Returns:
+            The rotation (3, 3) in the puzzle frame.
+        """
         R_next = self.ring_in_puzzle(q_next, t_next)[:3, :3]
         F_next = wire_frame_at(s_next, self.entry)[:3, :3]
         F_here = wire_frame_at(s_point, self.entry)[:3, :3]
         return F_here @ F_next.T @ R_next
 
     def _target(self, spec, t, p_local, F_local):
-        """The flange target of an orientation spec at the wire point (p_local, F_local)
-        with the puzzle at its angle at t: ("R", rotation in the puzzle frame) or
-        ("grid", roll, tilt, tilt direction)."""
+        """Returns the flange target of an orientation spec at a wire point at time t.
+
+        Args:
+            spec: ("R", rotation in the puzzle frame) or ("grid", roll, tilt, tilt
+                direction) [rad].
+            t: Time [s] (the puzzle's angle).
+            p_local: The wire point, puzzle frame [m].
+            F_local: The checkpoint frame there, puzzle frame.
+        """
         P = self.model.puzzle_T(self.angle(t))
         if spec[0] == "R":
             T = np.eye(4)
@@ -209,9 +303,23 @@ class BackwardSearch:
         return flange_target(P @ F_local, roll, self.face, tilt, direction)
 
     def _time_fixed_point(self, x, spec, target, q_next, t_next, t_guess):
-        """Its time depends on its move to q_next (fixed point): BISECT_TIME_ROUNDS
-        rounds, or with BISECT_TIME_CONVERGE until a further time correction moves the
-        ring's target by less than BISECT_TIME_TOL. Returns (x or None, the time solved for)."""
+        """Solves a candidate's time, which depends on its own move to q_next (fixed point).
+
+        BISECT_TIME_ROUNDS rounds of (time from the move, IK nearest x at that time),
+        or with BISECT_TIME_CONVERGE until a further time correction moves the ring's
+        target by less than BISECT_TIME_TOL.
+
+        Args:
+            x: The candidate [rad].
+            spec: Its orientation spec (see _target).
+            target: The flange target of a spec at a time, at this wire point.
+            q_next: The later configuration [rad].
+            t_next: Its time [s].
+            t_guess: The first estimate of the candidate's time [s].
+
+        Returns:
+            (the candidate or None if no IK in the joint room, the time solved for [s]).
+        """
         t_solved = t_guess
         for _ in range(BISECT_TIME_MAX_ROUNDS if BISECT_TIME_CONVERGE else BISECT_TIME_ROUNDS):
             tx = t_next - self.duration(x, q_next)
@@ -227,8 +335,14 @@ class BackwardSearch:
         return x, t_solved
 
     def _group_candidates(self, group, target, q_next, t_next, q_ref, t_guess, start_of):
-        """The nearest BISECT_IK_TRIES free solutions of one orientation group (distinct
-        branches), each timed by its move: [(q, t, distance from q_ref, clearance)]."""
+        """Finds the nearest BISECT_IK_TRIES free solutions of one orientation group.
+
+        Solutions closer than BISECT_DISTINCT to a kept one count as the same branch.
+        Each is timed by its move to q_next.
+
+        Returns:
+            [(q [rad], t [s], distance from q_ref [rad], clearance [m])].
+        """
         cands = [(x, spec) for spec in group
                  for x in self.kin.ik(target(spec, t_guess)) if self.in_room(x)]
         cands.sort(key=lambda c: float(np.abs(c[0] - q_ref).max()))
@@ -255,18 +369,32 @@ class BackwardSearch:
         return here
 
     def solve_at(self, s_point, q_next, t_next, q_ref, start_of=None, preferred=(), alt=0):
-        """A configuration with the ring on the wire at s_point, timed so it reaches
-        (q_next, t_next); position only, in the joint room, collision free at its
-        time, the IK closest to q_ref. Orientations: the preferred ones (rotations in
-        the puzzle frame, the roll about the ring axis free), then the grid up to
-        BISECT_WIDE_TILT in every tilt direction. With start_of = 0: checkpoint 0
-        (any entry distance, a waiting pose).
+        """Finds a configuration with the ring on the wire at s_point, timed to reach (q_next, t_next).
+
+        Position only, in the joint room, collision free at its time, the IK closest
+        to q_ref. Orientations: the preferred ones (rotations in the puzzle frame, the
+        roll about the ring axis free), then the grid up to BISECT_WIDE_TILT in every
+        tilt direction. With start_of = 0: checkpoint 0 (any entry distance, a
+        waiting pose).
 
         The candidates (the nearest BISECT_IK_TRIES free solutions per place, distinct
         branches) are ranked: those with at least BISECT_START_CLEARANCE first, the
         closest to q_ref first; then the rest, the most clearance first (a pose
-        nearly touching makes every move from it touch at once: seed 1's jog). alt
-        picks the alt-th (0: the best; the retries take the next ones)."""
+        nearly touching makes every move from it touch at once: seed 1's jog).
+
+        Args:
+            s_point: Arclength of the wire point [m] (ignored with start_of = 0).
+            q_next: The later configuration [rad].
+            t_next: Its time [s].
+            q_ref: The configuration the IK should be close to [rad].
+            start_of: 0 for checkpoint 0, else None.
+            preferred: Rotations (puzzle frame) tried first.
+            alt: Which of the ranked candidates (0: the best; the retries take the
+                next ones).
+
+        Returns:
+            (q [rad], t [s]), or None if there are not more than alt candidates.
+        """
         points = [s0 for _, s0 in self.stops] if start_of == 0 else [s_point]
         ranked = []
         # Cheap first (the profile: 4000 IK calls per pose, 78 % of the time): the
@@ -304,9 +432,27 @@ class BackwardSearch:
 
     def bisect(self, s_a, q_next, t_next, s_next, depth, k_start=None, q_ref=None,
                preferred=(), alt=0):
-        """Forward path [(q, t), ...] from the ring at s_a to (q_next, t_next), or None.
+        """Finds a forward path from the ring at s_a to (q_next, t_next) by binary subdivision.
+
         The start's IK is the one closest to q_ref (default q_next); its orientation:
-        the preferred ones, then q_next's carried along the wire, then the grid."""
+        the preferred ones, then q_next's carried along the wire, then the grid. If
+        the straight move collides, the stretch is split at the projected midpoint
+        and the later half is done first (see the module docstring).
+
+        Args:
+            s_a: Arclength of the stretch's start [m].
+            q_next: The configuration at its end [rad].
+            t_next: Its time [s].
+            s_next: Arclength of the stretch's end [m].
+            depth: Subdivision levels left (BISECT_DEPTH at the top).
+            k_start: 0 if the stretch starts at checkpoint 0, else None.
+            q_ref: The configuration the start's IK should be close to [rad].
+            preferred: Rotations (puzzle frame) tried first for the start.
+            alt: The start candidate (top level only; see solve_at).
+
+        Returns:
+            [(q [rad], t [s]), ...] forward in time, or None.
+        """
         start = self.solve_at(s_a, q_next, t_next, q_next if q_ref is None else q_ref,
                               start_of=k_start,
                               preferred=list(preferred) + [self.carried(q_next, t_next, s_next, s_a)],
@@ -330,7 +476,7 @@ class BackwardSearch:
                        f" at {chk.t_hit or 0:.2f} s of {self.duration(q_a, q_next):.2f} s")
         if depth == 0 or s_next - s_a < 2.0 * BISECT_MIN_SPACING:
             return None  # the halves would be shorter than the smallest spacing
-        # The midpoint in task space (user): the ring's pose relative to the puzzle
+        # The midpoint in task space: the ring's pose relative to the puzzle
         # halfway along the geodesic Ta exp(1/2 log(Ta^-1 Tb)); its position
         # projected perpendicularly onto the wire, its orientation tried first.
         q_mid = 0.5 * (q_a + q_next)
@@ -352,15 +498,23 @@ class BackwardSearch:
     # --- the search ---
 
     def stays_free(self, q) -> bool:
-        """Whether q stays free for a whole turn after the end (the robot stays put)."""
+        """Checks whether q [rad] stays free for a whole turn after the end (the robot stays put),
+        every BW_END_STEP."""
         return all(self.scene.clearance(q, self.angle(0.0) + self.model.direction * a).free
                    for a in np.arange(BW_END_STEP, 2 * np.pi, BW_END_STEP))
 
     def roots(self) -> list[tuple]:
-        """The roots: free final configurations with the ring low enough (and not too
-        low: end_pose_ok), those that stay free while the puzzle turns first (the user:
-        if none exists, plan anyway and warn; the puzzle is hollow plastic on foam, the
-        hoop magnetic), then the most clearance first: [(clearance, q, orientation, waits)]."""
+        """Finds and ranks the roots: the free final configurations.
+
+        The ring must be low enough and not too low (end_pose_ok). Those that stay
+        free while the puzzle turns come first (of the BW_END_CHECKED with the most
+        clearance; if none exists, the plan is made anyway and phase 2 warns: the
+        puzzle is hollow plastic on foam, the hoop magnetic), then the most clearance
+        first.
+
+        Returns:
+            [(clearance [m], q [rad], orientation, waits)].
+        """
         final = self.model.checkpoint_T(self.path, self.n - 1, self.angle(0.0))
         roots = []
         for o in self.grid:
@@ -386,10 +540,21 @@ class BackwardSearch:
         return roots
 
     def _back_one(self, k, q_from, t_from, tried_k):
-        """Back from (q_from, t_from) at checkpoint k + 1 to checkpoint k by subdivision,
-        from the stretch's start candidates in turn (the retries after a backtrack
-        continue with the next ones): every one gives a different arrival;
-        deterministic. Returns the path [(q, t), ...] or None."""
+        """Goes back from (q_from, t_from) at checkpoint k + 1 to checkpoint k by subdivision.
+
+        The stretch's start candidates are tried in turn (the retries after a
+        backtrack continue with the next ones); a path counts only if its arrival
+        differs (DIFFERENT) from those tried before. Deterministic.
+
+        Args:
+            k: The checkpoint to go back to.
+            q_from: The configuration at checkpoint k + 1 [rad].
+            t_from: Its time [s].
+            tried_k: The arrivals at k tried so far [(q, t)].
+
+        Returns:
+            The path [(q, t), ...] forward in time, or None.
+        """
         s_from = self.arclength[k + 1]
         for alt in range(len(tried_k), BISECT_ALTERNATIVES):
             self.fail = None
@@ -412,8 +577,20 @@ class BackwardSearch:
         return None
 
     def search_root(self, q_root, o_root, t_wall: float):
-        """Back from one root down to checkpoint 0, backtracking: (segments, arrivals)
-        per checkpoint, or None (this root failed, or the time is over)."""
+        """Searches back from one root down to checkpoint 0, backtracking.
+
+        At most ARRIVALS different arrivals are tried per checkpoint before going
+        back up one; the search stops after BW_TOTAL_LIMIT since t_wall.
+
+        Args:
+            q_root: The final configuration [rad].
+            o_root: Its orientation.
+            t_wall: The planning's start [s, time.monotonic()].
+
+        Returns:
+            (segments, arrivals) per checkpoint, or None (this root failed, or the
+            time is over).
+        """
         n = self.n
         segments = {}  # checkpoint k -> its path to checkpoint k + 1's arrival
         tried = {k: [] for k in range(n - 1)}
@@ -443,8 +620,20 @@ class BackwardSearch:
         return (segments, arrival) if k < 0 else None
 
     def assemble(self, segments, arrival, root_waits: bool, t_wall: float):
-        """The plan from the segments: forward order, time shifted so checkpoint 0 is at
-        t = 0, every move checked with its real timing. Returns (start angle, result)."""
+        """Assembles the plan from the segments.
+
+        Forward order, time shifted so checkpoint 0 is at t = 0, every move checked
+        with its real timing.
+
+        Args:
+            segments: Per checkpoint k its path to checkpoint k + 1 (search_root).
+            arrival: Per checkpoint ((q, t), orientation) (search_root).
+            root_waits: Whether the final pose stays free while the puzzle turns.
+            t_wall: The planning's start [s, time.monotonic()].
+
+        Returns:
+            (start angle [rad], result).
+        """
         model, result = self.model, self.result
         waypoints = list(segments[0])
         for j in range(1, self.n - 1):
@@ -482,11 +671,22 @@ class BackwardSearch:
 def plan_backward(kin, timing, model: TurntableModel, theta_end: float,
                   bend_points: int = 3, scene: SoftScene | None = None, face: int = -1,
                   joint_margin: float = 0.0) -> tuple[float | None, TraversalResult]:
-    """Plans the spinning traversal backwards in time from the end angle (see above).
+    """Plans the spinning traversal backwards in time from the end angle (see the module docstring).
 
-    joint_margin: every configuration keeps this from the joint limits [rad]
-    (planning.uncertainty: room for the executor's corrections); the IK filters are the
-    limits shrunk by it.
+    The best BW_ROOTS roots are tried in turn; the first that leads back to a
+    waiting pose gives the plan.
+
+    Args:
+        kin: The robot's kinematics (ctu_crs.CRS93).
+        timing: The robot's timing model.
+        model: The perceived turntable model.
+        theta_end: Turntable angle at the end of the traversal [rad].
+        bend_points: Checkpoints on the bend (its two ends included).
+        scene: The soft model of the scene, or None (a restricted one is built).
+        face: Leading side of the hoop.
+        joint_margin: Every configuration keeps this from the joint limits [rad]
+            (planning.uncertainty: room for the executor's corrections); the IK
+            filters are the limits shrunk by it.
 
     Returns:
         The start angle (the puzzle's angle when the robot leaves checkpoint 0) and the

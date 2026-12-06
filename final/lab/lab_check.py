@@ -1,8 +1,15 @@
-"""Checks at the CRS93 station that the solver's environment parameters are right.
+"""The single station checks: is the solver's model of the CRS93 station right?
 
-What the solver assumes and nobody has measured on the real station yet (the
-October experiments E1-E9 in docs/EXPERIMENTS.md measured the cell, the turntable
-period, the motion profile, the delays, blending and the camera timing):
+Lab tools (run at the station, before and between attempts). Each subcommand is one
+check of something the solver assumes and the October experiments (E1-E9, in the
+team's notes Prokop/docs/EXPERIMENTS.md in the repository) did not measure: the
+model's dimensions, the camera calibration, the command timing, perception on the
+spinning turntable, the camera's field of view, and the static geometry of hoop,
+puzzle and base. lab/lab_session.py runs them in the guide's order; each can also be
+run alone. Every check returns a dict that is written as its summary.json (read by
+lab_session.py's verdicts, so its keys are a file format).
+
+The checks (MOVES: the robot moves; every motion is checked in the soft model first):
 
     dims        no robot   the model's dimensions, to check with a caliper (+-1 mm
                            is what the margins assume)
@@ -14,8 +21,8 @@ period, the motion profile, the delays, blending and the camera timing):
                            ends): predicted vs real arrivals; again with a camera thread
                            grabbing (does a grab hold up the robot's commands?)
     turntable   no motion  perception on the spinning turntable: the orbit fit (axis,
-                           offset, period vs 28.0 s, residuals), then 30 s of
-                           Vojtech's camera tracker against the fit (drift, lost markers)
+                           offset, period vs 28.0 s, residuals), then 30 s of the
+                           camera tracker against the fit (drift, lost markers)
     fov         no motion  the camera's view of the work area: move the base around,
                            every second which markers are seen and where
     waitpose    MOVES      a run's logged waiting pose against the real puzzle: the robot
@@ -31,35 +38,39 @@ period, the motion profile, the delays, blending and the camera timing):
                            ring flat 30 mm over the base centre the camera sees; measure
                            the ring's edge to the base's four edges and its height (with
                            one marker covered, then the other: the per-marker offsets)
-    offset      MOVES      base checks at several base angles (puzzle removed, both
-                           markers): is the horizontal offset a fixed one, in the world
-                           or the base's frame, and its fit (plus the heights)
     hoop        MOVES      the ring's centre on the flange: the ring flat at a spot (work
                            area EMPTY), the hoop pointing four ways; the camera's ring
                            centre against the model's -> the hoop's offset in its plane
                            and the calibration's error there (--rounds: spots, 1-3)
+    offset      MOVES      base checks at several base angles (puzzle removed, both
+                           markers): is the horizontal offset a fixed one, in the world
+                           or the base's frame, and its fit (plus the heights)
 
-Usage, from the repo root (on the station PC; --sim: the same against the standalone
-simulator, to try the script first):
+Usage:
+    From the repo root, on the station PC (--sim: the same against the standalone
+    simulator, to try the script first; --fitted: with the lab-fitted corrections of
+    common/fitted.py)::
 
-    uv run final/lab/lab_check.py dims
-    uv run final/lab/lab_check.py calibrate [--sim]
-    uv run final/lab/lab_check.py timing [--sim]
-    uv run final/lab/lab_check.py turntable --calibration FILE [--sim]
-    uv run final/lab/lab_check.py fov [--calibration FILE] [--sim]
-    uv run final/lab/lab_check.py waitpose --run 20261201_172711 [--calibration FILE] [--sim]
-    uv run final/lab/lab_check.py geometry [--calibration FILE] [--sim]
-    uv run final/lab/lab_check.py base [--calibration FILE] [--sim]
-    uv run final/lab/lab_check.py hoop [--calibration FILE] [--rounds 3] [--sim]
-    uv run final/lab/lab_check.py offset [--fitted] [--calibration FILE] [--sim]
+        uv run final/lab/lab_check.py dims
+        uv run final/lab/lab_check.py calibrate [--calibration FILE] [--ring-fallback] [--sim]
+        uv run final/lab/lab_check.py timing [--sim]
+        uv run final/lab/lab_check.py turntable --calibration FILE [--images 10] [--track 30] [--sim]
+        uv run final/lab/lab_check.py fov [--calibration FILE] [--images 10] [--sim]
+        uv run final/lab/lab_check.py waitpose --run 20261201_172711 [--calibration FILE] [--sim]
+        uv run final/lab/lab_check.py geometry [--calibration FILE] [--sim [--rounds 2] [--seed 0]]
+        uv run final/lab/lab_check.py base [--calibration FILE] [--sim [--rounds 2] [--seed 0]]
+        uv run final/lab/lab_check.py hoop [--calibration FILE] [--rounds 3] [--ring-fallback] [--sim]
+        uv run final/lab/lab_check.py offset [--fitted] [--calibration FILE] [--sim [--rounds 4]]
+
+    --port sets the simulator viewer's port (default 8080).
 
 Safety (real robot): the script NEVER homes (homing is not collision checked): home
 the robot by hand first and leave it in q_home; the script refuses to start
 otherwise. Every motion is checked against the soft model of the table and the cell
 first and asks for Enter before it starts. Keep a hand on the emergency stop.
 
-Results: final/results/lab/<time>_<check>/ (summary.json, log.txt, images); the
-calibration also as final/data/calibration/homography_<time>.json.
+Results: final/results/lab/<time>_<check>[_sim]/ (summary.json, log.txt, images); the
+calibration also as final/data/calibration/homography_<time>[_sim].json.
 """
 from __future__ import annotations
 
@@ -82,25 +93,25 @@ from common.fitted import enable_from_argv  # noqa: E402
 enable_from_argv()  # --fitted: before anything reads common.cell
 from common import paths  # noqa: E402
 
-OUT = paths.LAB_RESULTS
+OUT = paths.LAB_RESULTS  # every check's folder goes under here
 CALIBRATION_DIR = paths.CALIBRATION_DIR
 D = np.deg2rad
-HOME_TOLERANCE = D(2.0)
-CAL_SPEED = 0.2  # the calibration's moves (low)
-TIMING_SPEED = 0.5  # the solver's speed
-GUARD = 0.15  # s, the executor sends a move this long before the previous one ends
+HOME_TOLERANCE = D(2.0)  # [rad] the real robot must start this close to q_home (never homed here)
+CAL_SPEED = 0.2  # relative speed of the calibration's (and hoop check's) moves: low, near the table
+TIMING_SPEED = 0.5  # relative speed of the timing chain: the solver's speed
+GUARD = 0.15  # [s] the executor sends a move this long before the previous one ends
 # The calibration grid. With a previous calibration (--calibration, else the newest real
 # one) the points are placed by where they land in the IMAGE: CAL_NU x CAL_NV per height,
 # the whole ring in view (its radius in pixels + CAL_EDGE_PX from every edge), so the
 # calibration covers the whole picture (2026-12-05: the robot grid's x = 0.39 m row was
 # at the image's top edge and never detected, the calibration covered x 0.485-0.58 only).
 # Without one (the first calibration): the robot grid CAL_X x CAL_Y, CAL_N x CAL_N.
-CAL_X = (0.42, 0.60)
-CAL_Y = (-0.15, 0.15)
-CAL_HEIGHTS = (0.075, 0.13, 0.19)  # m above the table
-CAL_N = 3
-CAL_NU, CAL_NV = 4, 4
-CAL_EDGE_PX = 40
+CAL_X = (0.42, 0.60)  # [m] robot-grid x range (first calibration only)
+CAL_Y = (-0.15, 0.15)  # [m] robot-grid y range (first calibration only)
+CAL_HEIGHTS = (0.075, 0.13, 0.19)  # [m] ring heights above the table
+CAL_N = 3  # robot-grid points per axis (first calibration only)
+CAL_NU, CAL_NV = 4, 4  # image-grid points per axis (u across, v down) per height
+CAL_EDGE_PX = 40  # [px] margin between the ring's outer edge and the image edge
 # The timing chain (offsets from q_home [deg], joints 1, 4 and 6 only: the arm stays up
 # as in lab/log_motion.py): direction changes between the moves, so the robot stops
 # at each, as on a planned traversal.
@@ -109,16 +120,29 @@ TIMING_CHAIN = ([12, 0, 0, 25, 0, 0], [12, 0, 0, 25, 0, 40], [-8, 0, 0, 25, 0, 4
 
 
 class Log:
-    """Prints a line and appends it to the check's log.txt."""
+    """Prints a line and appends it to the check's log.txt.
+
+    Attributes:
+        folder: The check's results folder (images are saved next to log.txt).
+        file: The open log.txt.
+    """
 
     def __init__(self, folder: Path) -> None:
-        """Creates @folder and opens its log.txt for writing."""
+        """Create the folder and open its log.txt for writing.
+
+        Args:
+            folder: The check's results folder (created if missing).
+        """
         self.folder = folder
         folder.mkdir(parents=True, exist_ok=True)
         self.file = (folder / "log.txt").open("w", encoding="utf-8")
 
     def __call__(self, *parts) -> None:
-        """Prints the parts (joined by spaces) and writes them to the log file."""
+        """Print the parts (joined by spaces) and append them to the log file.
+
+        Args:
+            *parts: Anything; each is converted with str().
+        """
         text = " ".join(str(p) for p in parts)
         print(text, flush=True)
         self.file.write(text + "\n")
@@ -126,7 +150,15 @@ class Log:
 
 
 def confirm(args, what: str) -> None:
-    """On the real robot: Enter to go on, anything else (or Ctrl+C) aborts."""
+    """Ask the operator to confirm a step (real robot only; the simulator goes on).
+
+    Args:
+        args: The parsed command line (``args.sim`` skips the question).
+        what: What is about to happen, shown to the operator.
+
+    Raises:
+        SystemExit: The operator typed anything but Enter.
+    """
     if args.sim:
         return
     answer = input(f"\n>>> {what}\n    Enter to start, anything else to abort: ")
@@ -135,11 +167,23 @@ def confirm(args, what: str) -> None:
 
 
 def connect(args, log: Log):
-    """The robot: the real one (at q_home, never homed here) or the simulator's."""
+    """Connect to the robot: the real one (at q_home, never homed here) or the simulator's.
+
+    Args:
+        args: The parsed command line (``sim``, ``port``, ``check``).
+        log: The check's log.
+
+    Returns:
+        (robot, sim): the robot interface and the simulator process (None on the real
+        robot).
+
+    Raises:
+        SystemExit: The real robot is more than HOME_TOLERANCE from q_home.
+    """
     from simulation.crs93_sim import CAMERA_DELAY
     if args.sim:
         from simulation.sim_process import SimProcess
-        # base: the simulator cannot take the puzzle off, so its hard collisions are off
+        # base/offset: the simulator cannot take the puzzle off, so its hard collisions are off
         no_puzzle = getattr(args, "check", None) in ("base", "offset")
         sim = SimProcess(port=args.port, **({"collisions": False} if no_puzzle else {}))
         robot = sim.robot
@@ -163,7 +207,15 @@ def connect(args, log: Log):
 
 @contextmanager
 def connected(args, log: Log):
-    """connect() as a context: yields (robot, sim) and stops the simulator at the end."""
+    """Connect as a context manager: yields (robot, sim), stops the simulator at the end.
+
+    Args:
+        args: The parsed command line.
+        log: The check's log.
+
+    Yields:
+        (robot, sim) as returned by connect().
+    """
     robot, sim = connect(args, log)
     try:
         yield robot, sim
@@ -173,61 +225,232 @@ def connected(args, log: Log):
 
 
 def free_scene():
-    """The soft model with the task far away: only the table and the cell count (the
-    calibration and the timing moves are made with the work area empty / the arm up)."""
+    """Build the soft model with the task far away: only the table and the cell count.
+
+    The calibration, the hoop check and the timing moves are made with the work area
+    empty or the arm up, so the task is put 7 m away.
+
+    Returns:
+        A planning.soft_collision.SoftScene.
+    """
     from common.contracts import TurntableModel
     from planning.soft_collision import SoftScene
     return SoftScene(TurntableModel(axis_xy=np.array([5.0, 5.0]), base_offset=np.zeros(2),
                                     base_yaw=0.0, direction=1, omega=0.0))
 
 
-def path_free(scene, timing, qs) -> tuple[bool, float]:
-    """Whether the moves through @qs miss the table and the cell, and the least clearance."""
+def check_moves_static(scene, timing, qs):
+    """Run planning.moves.check_moves on the moves through @qs, the turntable standing at 0.
+
+    Args:
+        scene: The soft scene to check against.
+        timing: The robot timing model (execution.timing.RobotTiming).
+        qs: The joint configurations [rad], the moves between consecutive ones.
+
+    Returns:
+        check_moves' (checks, extra) pair; each check has ``hits`` and ``clearance`` [m].
+    """
     from planning.moves import check_moves
-    checks, _ = check_moves(scene, lambda t: 0.0, 0.0, timing, np.array(qs),
-                            np.zeros(len(qs), int))
+    return check_moves(scene, lambda t: 0.0, 0.0, timing, np.array(qs), np.zeros(len(qs), int))
+
+
+def path_free(scene, timing, qs) -> tuple[bool, float]:
+    """Check the moves through @qs against the table and the cell.
+
+    Args:
+        scene: The soft scene (usually free_scene()).
+        timing: The robot timing model.
+        qs: The joint configurations [rad].
+
+    Returns:
+        (free, least clearance [m]): whether no move hits, and the smallest clearance.
+    """
+    checks, _ = check_moves_static(scene, timing, qs)
     return not any(c.hits for c in checks), min(c.clearance for c in checks)
 
 
 def timing_targets(robot) -> list[np.ndarray]:
-    """The timing chain's targets: q_home plus each TIMING_CHAIN offset."""
+    """Return the timing chain's targets [rad]: q_home plus each TIMING_CHAIN offset."""
     return [robot.q_home + D(np.array(o, float)) for o in TIMING_CHAIN]
 
 
-def place_random_task(sim, seed: int) -> None:
-    """Simulator: puts the task at a random placement in the work area (seeded)."""
+def place_random_task(sim, seed: int):
+    """Put the simulator's task at a random placement in the work area.
+
+    Args:
+        sim: The simulator process.
+        seed: The random placement's seed.
+
+    Returns:
+        The placement (common.placement.Placement).
+    """
     from common.cell import WORK_AREA_XY
     from common.placement import TaskScene
-    sim.set_placement(TaskScene().random_placement(np.random.default_rng(seed), WORK_AREA_XY))
+    placement = TaskScene().random_placement(np.random.default_rng(seed), WORK_AREA_XY)
+    sim.set_placement(placement)
+    return placement
+
+
+def park_sim_task(sim) -> None:
+    """Park the simulator's task behind the robot (the simulator cannot remove it)."""
+    from common.placement import Placement
+    sim.set_placement(Placement(np.array([-0.40, 0.0]), np.zeros(2), 0.0))
 
 
 def simulated_calibration():
-    """The simulator's own camera calibration (perception.turntable_model)."""
+    """Return the simulator's own camera calibration (perception.turntable_model)."""
     return __import__("perception.turntable_model", fromlist=["x"]).simulated_calibration()
+
+
+def camera_image_size(robot) -> tuple[int, int]:
+    """Grab one image and return its size (width, height) [px].
+
+    Raises:
+        SystemExit: The camera returned no image.
+    """
+    image = robot.grab_image()
+    if image is None:
+        raise SystemExit("the camera returned no image")
+    return int(image.shape[1]), int(image.shape[0])
+
+
+def standing_task_calibration(args, sim, log: Log):
+    """Set up the geometry, base and offset checks; return their camera calibration.
+
+    On the simulator the task is put at a random placement (``args.seed``) and kept as
+    ``sim.placement`` (sim_truth_model reads it); on the real robot the calibration is
+    ``--calibration`` or the newest real one.
+
+    Args:
+        args: The parsed command line.
+        sim: The simulator process, or None on the real robot.
+        log: The check's log.
+
+    Returns:
+        The calibration (perception.homography.Homography or the simulator's).
+    """
+    from perception.homography import Homography
+    if sim is not None:
+        sim.placement = place_random_task(sim, args.seed)
+        return simulated_calibration()
+    cal = args.calibration or newest_calibration()
+    log(f"calibration: {cal}")
+    return Homography.load(cal)
+
+
+def next_round(sim, k: int, n_rounds: int, sim_angles_deg, prompt: str) -> bool:
+    """Prepare round @k of a multi-round check; False when the rounds are over.
+
+    On the simulator: at most @n_rounds rounds, the turntable set to the next of
+    @sim_angles_deg (cyclically) and stopped. On the real robot: the operator is shown
+    @prompt and ends with 'q'.
+
+    Args:
+        sim: The simulator process, or None on the real robot.
+        k: The round's number, from 1.
+        n_rounds: The simulator's number of rounds.
+        sim_angles_deg: The simulator's turntable angles [deg], one per round (cyclic).
+        prompt: The operator's instruction for the round.
+
+    Returns:
+        Whether to measure round @k.
+    """
+    if sim is not None:
+        if k > n_rounds:
+            return False
+        sim.set_turntable(np.deg2rad(sim_angles_deg[(k - 1) % len(sim_angles_deg)]), 0.0)
+        return True
+    answer = input(f"\n>>> Round {k}: {prompt} Enter to measure, q to finish: ").strip().lower()
+    return answer != "q"
+
+
+def ask_values(args, what: dict) -> dict:
+    """Ask the operator for measured values [mm] (real robot only; none on the simulator).
+
+    Args:
+        args: The parsed command line (``args.sim`` skips the questions).
+        what: Key -> how to measure it; asked in this order.
+
+    Returns:
+        Key -> the value [mm]; keys left blank are missing.
+    """
+    out = {}
+    if args.sim:
+        return out
+    for key, text in what.items():
+        while True:
+            answer = input(f"    measured {key} [mm] ({text}; blank = skip): ").strip()
+            if not answer:
+                break
+            try:
+                out[key] = float(answer.replace(",", "."))
+                break
+            except ValueError:
+                print("    a number in mm, please")
+    return out
+
+
+def log_measured(measured: dict, pred: dict, log: Log) -> None:
+    """Log each measured value [mm] against the model's and their difference."""
+    for key, value in measured.items():
+        log(f"    measured {key}: {value:.1f} mm, model {pred[key]:.1f} mm, "
+            f"difference {value - pred[key]:+.1f} mm")
+
+
+def move_along(robot, qs: list, log: Log) -> None:
+    """Move through @qs [rad] one by one, each to a standstill; log where it ended."""
+    for q in qs:
+        robot.move_to_q(q)
+        robot.wait_for_motion_stop()
+    log(f"  at {np.rad2deg(robot.get_q()).round(1).tolist()} deg")
+
+
+def newest_calibration(required: bool = True) -> Path | None:
+    """Return the newest real (not ``_sim``) calibration in data/calibration.
+
+    Args:
+        required: Raise when there is none (else return None).
+
+    Raises:
+        SystemExit: There is none and @required.
+    """
+    files = sorted((p for p in CALIBRATION_DIR.glob("homography_*.json") if "_sim" not in p.name),
+                   key=lambda p: p.stat().st_mtime)
+    if not files:
+        if not required:
+            return None
+        raise SystemExit("no calibration: run 'lab_check.py calibrate' or pass --calibration")
+    return files[-1]
 
 
 # --- dims ---
 
 @dataclass
 class Dimension:
-    """One dimension of the model to measure: what, the model's value [m], how."""
+    """One dimension of the model to measure with a caliper or tape.
+
+    Attributes:
+        what: What it is (also the key of the measured values in data/measured_dims.json).
+        model_m: The model's value [m].
+        how: How to measure it.
+    """
     what: str
     model_m: float
     how: str
 
 
 def marker_plane_height() -> float:
-    """The model's marker plane above the table [m]."""
+    """Return the model's marker plane above the table [m]."""
     from common.cell import TABLE_Z
     from common.contracts import TurntableModel
     # The model's marker plane (turntable, foam, plate, relief: placement.BASE_FOAM was set
-    # from the lab's 67.0 mm), not Vojtech's MARKER_HEIGHT_ABOVE_TABLE_M (perception's).
+    # from the lab's 67.0 mm), not perception's MARKER_HEIGHT_ABOVE_TABLE_M.
     return float(TurntableModel(np.zeros(2), np.zeros(2), 0.0, 1).base_T(0.0)[2, 3]
                  - TABLE_Z + 0.0056)
 
 
 def ring_centre_at_home() -> np.ndarray:
-    """The ring's centre (the middle of its thickness) at q_home [m], robot frame."""
+    """Return the ring's centre (the middle of its thickness) at q_home [m], robot frame."""
     from ctu_crs import CRS93
     from common.hoop_pose import ring_in_flange
     from planning.soft_collision import RING_CENTRE_Z
@@ -237,7 +460,7 @@ def ring_centre_at_home() -> np.ndarray:
 
 
 def model_dimensions() -> list[Dimension]:
-    """The model's dimensions to check, with how to measure each."""
+    """Return the model's dimensions to check, with how to measure each."""
     from common.cell import TABLE_Z
     from planning import wire
     marker_plane = marker_plane_height()
@@ -266,7 +489,11 @@ def model_dimensions() -> list[Dimension]:
 
 
 def last_measured_dims() -> dict:
-    """The last measured values (lab/lab_session.py keeps them); {} if none."""
+    """Return the last measured dimensions (lab/lab_session.py keeps them); {} if none.
+
+    Returns:
+        Dimension.what -> {"mm": value, ...}.
+    """
     try:
         return json.loads(paths.MEASURED_DIMS.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -274,7 +501,15 @@ def last_measured_dims() -> dict:
 
 
 def cmd_dims(args, log: Log) -> dict:
-    """The model's dimensions to check with a caliper / tape."""
+    """Check dims: print the model's dimensions to check with a caliper / tape.
+
+    Args:
+        args: The parsed command line (unused).
+        log: The check's log.
+
+    Returns:
+        The summary: {"rows": [{"what", "model_mm", "how"}, ...]}.
+    """
     rows = model_dimensions()
     last = last_measured_dims()
     log("Model dimensions to check (the margins assume each right to its 1 mm rounding, "
@@ -291,30 +526,72 @@ def cmd_dims(args, log: Log) -> dict:
 
 # --- calibrate ---
 
-def flat_ring_pose(robot, scene, p: np.ndarray, flange_of_ring: np.ndarray,
-                   q_prev: np.ndarray) -> np.ndarray | None:
-    """A free flat-ring pose with the ring's centre at @p (axis up or down, any roll):
-    the one closest to @q_prev; None if there is none."""
-    best = None
+def flat_ring_candidates(robot, scene, p: np.ndarray, flange_of_ring: np.ndarray,
+                         roll_step: float):
+    """Yield the free flat-ring poses with the ring's centre at @p.
+
+    The ring's axis up, then down; the roll from -pi in steps of @roll_step; every IK
+    solution within the joint limits and free in @scene (turntable at 0).
+
+    Args:
+        robot: The robot (its ik, in_limits).
+        scene: The soft scene.
+        p: The ring centre [m], robot frame.
+        flange_of_ring: The flange in the ring's frame (inverse of ring_in_flange()).
+        roll_step: The roll step [rad].
+
+    Yields:
+        Joint configurations [rad].
+    """
     for up in (1.0, -1.0):
-        for roll in np.arange(-np.pi, np.pi, D(15)):
+        for roll in np.arange(-np.pi, np.pi, roll_step):
             c, s_ = np.cos(roll), np.sin(roll)
             T = np.eye(4)
             T[:3, :3] = np.diag([1.0, up, up]) @ np.array([[c, -s_, 0], [s_, c, 0], [0, 0, 1]])
             T[:3, 3] = p
             for q in robot.ik(T @ flange_of_ring):
-                if not robot.in_limits(q) or not scene.clearance(q, 0.0).free:
-                    continue
-                d = float(np.abs(q - q_prev).max())
-                if best is None or d < best[0]:
-                    best = (d, q)
+                if robot.in_limits(q) and scene.clearance(q, 0.0).free:
+                    yield q
+
+
+def flat_ring_pose(robot, scene, p: np.ndarray, flange_of_ring: np.ndarray,
+                   q_prev: np.ndarray) -> np.ndarray | None:
+    """Find a free flat-ring pose with the ring's centre at @p, the closest to @q_prev.
+
+    The ring's axis up or down, any roll in 15 deg steps.
+
+    Args:
+        robot: The robot.
+        scene: The soft scene.
+        p: The ring centre [m], robot frame.
+        flange_of_ring: The flange in the ring's frame.
+        q_prev: The configuration to stay close to [rad] (max-norm).
+
+    Returns:
+        The joint configuration [rad], or None if there is none.
+    """
+    best = None
+    for q in flat_ring_candidates(robot, scene, p, flange_of_ring, D(15)):
+        d = float(np.abs(q - q_prev).max())
+        if best is None or d < best[0]:
+            best = (d, q)
     return None if best is None else best[1]
 
 
 def flat_ring_poses(robot, scene, points: np.ndarray, flange_of_ring: np.ndarray,
                     log: Log) -> list[np.ndarray | None]:
-    """A flat-ring pose per grid point, each the closest to the previous one (None:
-    the point is skipped), each move checked against the table and the cell."""
+    """Find a flat-ring pose per grid point, each the closest to the previous one.
+
+    Args:
+        robot: The robot.
+        scene: The soft scene (the table and the cell).
+        points: The ring centres [m], robot frame, one per row.
+        flange_of_ring: The flange in the ring's frame.
+        log: The check's log (skipped points are logged).
+
+    Returns:
+        One configuration [rad] per point; None where the point is skipped.
+    """
     qs, q_prev = [], robot.q_home
     for p in points:
         q = flat_ring_pose(robot, scene, p, flange_of_ring, q_prev)
@@ -330,9 +607,22 @@ def flat_ring_poses(robot, scene, points: np.ndarray, flange_of_ring: np.ndarray
 
 def locate_ring(image: np.ndarray, xyz: np.ndarray, cam, ring_fallback: bool
                 ) -> tuple[np.ndarray | None, str]:
-    """The ring's pixel in @image and how it was found: Vojtech's hole detector, else
-    (with @ring_fallback) the blue-ring fit near the camera model's prediction."""
-    from perception.hoop_detection import detect_hoop_circle  # Vojtech's (rob_crs93_v4)
+    """Find the ring's pixel in @image.
+
+    Perception's hole detector first; else the blue-ring fit near the camera model's
+    prediction, used only with @ring_fallback (less accurate: 2-13 px off in the
+    simulator) and otherwise only reported.
+
+    Args:
+        image: The camera image.
+        xyz: The ring centre from the kinematics [m] (where the fit looks).
+        cam: The camera model (simulation.camera.Camera).
+        ring_fallback: Use the blue-ring fit when the hole detector finds nothing.
+
+    Returns:
+        (pixel (u, v) [px] or None, how it was found / why not).
+    """
+    from perception.hoop_detection import detect_hoop_circle
     from lab.analyze_survey import find_ring
     uv, how = None, ""
     try:
@@ -355,8 +645,21 @@ def locate_ring(image: np.ndarray, xyz: np.ndarray, cam, ring_fallback: bool
 
 
 def record_grid(robot, hom, qs: list, to_ring: np.ndarray, args, log: Log) -> int:
-    """Visits the grid poses, records the ring's pixel and centre at each into @hom;
-    returns the number of points recorded."""
+    """Visit the grid poses and record the ring's pixel and centre at each into @hom.
+
+    Each point's image is saved as point_<i>.png in the check's folder.
+
+    Args:
+        robot: The robot.
+        hom: The calibration being built (perception.homography.Homography).
+        qs: One configuration [rad] per grid point (None: skipped).
+        to_ring: The ring in the flange's frame (ring_in_flange()).
+        args: The parsed command line (``ring_fallback``).
+        log: The check's log.
+
+    Returns:
+        The number of points recorded.
+    """
     import cv2
     # locate_ring's detectors, imported here so that a missing one fails before the arm moves
     from perception.hoop_detection import detect_hoop_circle  # noqa: F401
@@ -390,7 +693,19 @@ def record_grid(robot, hom, qs: list, to_ring: np.ndarray, args, log: Log) -> in
 
 
 def save_calibration(hom, recorded: int, args, log: Log) -> dict:
-    """Fits the homography (RANSAC, a quarter held out), validates and saves it."""
+    """Fit the calibration (RANSAC, a quarter held out), validate and save it.
+
+    Saved as data/calibration/homography_<time>[_sim].json.
+
+    Args:
+        hom: The calibration with its points recorded.
+        recorded: The number of points recorded (for the log).
+        args: The parsed command line (``sim``).
+        log: The check's log.
+
+    Returns:
+        The summary: {"recorded", "fit", "validation", "path"}.
+    """
     hom.calculate(validation_fraction=0.25)
     fit = dict(hom.fit_info)
     val = hom.validate()  # on the held-out points (independent)
@@ -407,8 +722,19 @@ def save_calibration(hom, recorded: int, args, log: Log) -> dict:
 
 
 def image_grid_points(prev, image_size: tuple[int, int], log: Log) -> np.ndarray:
-    """Calibration points placed by where they land in the image of @prev (a calibration):
-    CAL_NU x CAL_NV per height in CAL_HEIGHTS, the ring whole in view, snake order."""
+    """Place the calibration points by where they land in the image of a calibration.
+
+    CAL_NU x CAL_NV per height in CAL_HEIGHTS, the ring wholly in view (its radius in
+    pixels + CAL_EDGE_PX from every edge), in snake order.
+
+    Args:
+        prev: The previous calibration (its pixel_to_robot / robot_to_pixel).
+        image_size: (width, height) [px].
+        log: The check's log.
+
+    Returns:
+        The ring centres [m], robot frame, one per row.
+    """
     from common.cell import TABLE_Z
     from planning.wire import RING_OUTER_RADIUS
     w, h = image_size
@@ -430,17 +756,29 @@ def image_grid_points(prev, image_size: tuple[int, int], log: Log) -> np.ndarray
 
 
 def cmd_calibrate(args, log: Log) -> dict:
-    """The camera calibration from the hoop's centre over a grid: the ring held flat (its
-    axis vertical, the camera looks at it from above), the centre from the forward
-    kinematics of the measured joints, the pixel from the ring's detection."""
+    """Check calibrate: the camera calibration from the hoop's centre over a grid.
+
+    The ring is held flat (its axis vertical, the camera looks at it from above); its
+    centre comes from the forward kinematics of the measured joints, its pixel from
+    the ring's detection.
+
+    Args:
+        args: The parsed command line.
+        log: The check's log.
+
+    Returns:
+        The summary (see save_calibration).
+
+    Raises:
+        SystemExit: No image, the route collides, or fewer than 8 points recorded.
+    """
     from common.cell import TABLE_Z
     from perception.homography import Homography
     from common.hoop_pose import ring_in_flange
     from execution.timing import RobotTiming
     with connected(args, log) as (robot, sim):
         if sim is not None:  # the simulator always has the task: park it out of the way
-            from common.placement import Placement
-            sim.set_placement(Placement(np.array([-0.40, 0.0]), np.zeros(2), 0.0))
+            park_sim_task(sim)
             prev = simulated_calibration()
         else:
             confirm(args, "Remove the turntable, the base and the puzzle from the work area "
@@ -448,10 +786,7 @@ def cmd_calibrate(args, log: Log) -> dict:
             prev_path = args.calibration or newest_calibration(required=False)
             prev = None if prev_path is None else Homography.load(prev_path)
             log(f"points placed with: {prev_path or 'nothing (the robot grid)'}")
-        image = robot.grab_image()
-        if image is None:
-            raise SystemExit("the camera returned no image")
-        image_size = (int(image.shape[1]), int(image.shape[0]))
+        image_size = camera_image_size(robot)
         timing = RobotTiming(robot, CAL_SPEED)
         scene = free_scene()
         to_ring = ring_in_flange()
@@ -486,14 +821,19 @@ def cmd_calibrate(args, log: Log) -> dict:
 # ring) + b * (that turned +90 deg): c is the calibration's error at the spot (the same
 # for every heading), (a, b) the ring's offset from the model in the hoop's own plane
 # (a: further out along the handle, b: sideways). Repeated at HOOP_SPOTS (image fractions).
-HOOP_HEADINGS = (0.0, 90.0, 180.0, 270.0, 0.0)  # deg; the last repeats the first
-HOOP_HEIGHT = 0.13  # m above the table
+HOOP_HEADINGS = (0.0, 90.0, 180.0, 270.0, 0.0)  # [deg]; the last repeats the first (repeatability)
+HOOP_HEIGHT = 0.13  # [m] the ring centre above the table
 HOOP_SPOTS = ((0.5, 0.5), (0.3, 0.35), (0.7, 0.65))  # (u, v) as fractions of the image
-HOOP_IMAGES = 3
+HOOP_IMAGES = 3  # images per heading, the ring's pixel is their median
 
 
 def hoop_heading(T_flange: np.ndarray, to_ring: np.ndarray) -> np.ndarray:
-    """Horizontal unit vector from the tool axis out to the ring centre."""
+    """Return the horizontal unit vector from the tool axis out to the ring centre.
+
+    Args:
+        T_flange: The flange pose (4x4), robot frame.
+        to_ring: The ring in the flange's frame (ring_in_flange()).
+    """
     ring = (T_flange @ to_ring)[:2, 3]
     d = ring - T_flange[:2, 3]
     return d / np.linalg.norm(d)
@@ -501,30 +841,50 @@ def hoop_heading(T_flange: np.ndarray, to_ring: np.ndarray) -> np.ndarray:
 
 def flat_ring_heading(robot, scene, p: np.ndarray, flange_of_ring: np.ndarray,
                       heading: np.ndarray, q_prev: np.ndarray) -> np.ndarray | None:
-    """A free flat-ring pose with the ring's centre at @p and the hoop pointing as close
-    to @heading as the 5 deg roll steps allow (then the IK closest to @q_prev)."""
+    """Find a free flat-ring pose at @p with the hoop pointing along @heading.
+
+    The heading as close as the 5 deg roll steps allow (rounded to 5 deg, at most 5
+    deg off); among those the IK closest to @q_prev.
+
+    Args:
+        robot: The robot.
+        scene: The soft scene.
+        p: The ring centre [m], robot frame.
+        flange_of_ring: The flange in the ring's frame.
+        heading: The wanted horizontal unit vector, tool axis -> ring (hoop_heading).
+        q_prev: The configuration to stay close to [rad].
+
+    Returns:
+        The joint configuration [rad], or None if no pose points within 5 deg.
+    """
     to_ring = np.linalg.inv(flange_of_ring)
     best = None
-    for up in (1.0, -1.0):
-        for roll in np.arange(-np.pi, np.pi, D(5)):
-            c, s_ = np.cos(roll), np.sin(roll)
-            T = np.eye(4)
-            T[:3, :3] = np.diag([1.0, up, up]) @ np.array([[c, -s_, 0], [s_, c, 0], [0, 0, 1]])
-            T[:3, 3] = p
-            for q in robot.ik(T @ flange_of_ring):
-                if not robot.in_limits(q) or not scene.clearance(q, 0.0).free:
-                    continue
-                miss = float(np.arccos(np.clip(hoop_heading(robot.fk(q), to_ring) @ heading,
-                                               -1, 1)))
-                key = (round(np.rad2deg(miss) / 5), float(np.abs(q - q_prev).max()))
-                if best is None or key < best[0]:
-                    best = (key, q)
+    for q in flat_ring_candidates(robot, scene, p, flange_of_ring, D(5)):
+        miss = float(np.arccos(np.clip(hoop_heading(robot.fk(q), to_ring) @ heading, -1, 1)))
+        key = (round(np.rad2deg(miss) / 5), float(np.abs(q - q_prev).max()))
+        if best is None or key < best[0]:
+            best = (key, q)
     return None if best is None or best[0][0] > 1 else best[1]
 
 
 def ring_seen(robot, cal, to_ring, args, log, folder_name: str):
-    """The ring's centre from the camera (HOOP_IMAGES images, median) and from the model
-    at the current pose [m, robot xy]; None if it is not seen."""
+    """Measure the ring's centre with the camera and the model at the current pose.
+
+    HOOP_IMAGES images, the median pixel; the first image is saved as
+    <folder_name>.png in the check's folder.
+
+    Args:
+        robot: The robot (standing).
+        cal: The camera calibration.
+        to_ring: The ring in the flange's frame.
+        args: The parsed command line (``ring_fallback``).
+        log: The check's log.
+        folder_name: The saved image's name, without .png.
+
+    Returns:
+        (q [rad], model centre xyz [m], pixel uv [px], camera centre xy [m]), or None
+        if the ring is not seen.
+    """
     import cv2
     from simulation.camera import Camera
     cam = Camera()
@@ -537,7 +897,7 @@ def ring_seen(robot, cal, to_ring, args, log, folder_name: str):
             continue
         if k == 0:
             cv2.imwrite(str(log.folder / f"{folder_name}.png"), image)
-        uv, how = locate_ring(image, xyz, cam, args.ring_fallback)
+        uv, _ = locate_ring(image, xyz, cam, args.ring_fallback)
         if uv is not None:
             uvs.append(uv)
     if not uvs:
@@ -548,7 +908,15 @@ def ring_seen(robot, cal, to_ring, args, log, folder_name: str):
 
 
 def fit_hoop_offset(rows: list) -> dict | None:
-    """camera - model = c + a * out + b * side over the headings: c, a, b [mm]."""
+    """Fit camera - model = c + a * out + b * side over one spot's headings.
+
+    Args:
+        rows: The headings' rows (each with "out", the unit vector, and "diff_mm").
+
+    Returns:
+        {"camera_mm": c, "out_mm": a, "side_mm": b, "residual_rms_mm"} [mm], or None
+        with fewer than 3 rows.
+    """
     if len(rows) < 3:
         return None
     A, y = [], []
@@ -566,7 +934,17 @@ def fit_hoop_offset(rows: list) -> dict | None:
 
 
 def cmd_hoop(args, log: Log) -> dict:
-    """The ring's centre on the flange from the camera at four headings (see above)."""
+    """Check hoop: the ring's centre on the flange from the camera at four headings.
+
+    See the comment above HOOP_HEADINGS for the model of the difference.
+
+    Args:
+        args: The parsed command line (``rounds``: the number of spots).
+        log: The check's log.
+
+    Returns:
+        The summary: {"spots": [{"target_mm", "rows", "fit"}, ...]}.
+    """
     from common.cell import TABLE_Z
     from common.hoop_pose import ring_in_flange
     from execution.timing import RobotTiming
@@ -574,18 +952,14 @@ def cmd_hoop(args, log: Log) -> dict:
     spots = []
     with connected(args, log) as (robot, sim):
         if sim is not None:
-            from common.placement import Placement
-            sim.set_placement(Placement(np.array([-0.40, 0.0]), np.zeros(2), 0.0))
+            park_sim_task(sim)
             cal = simulated_calibration()
         else:
             confirm(args, "Remove the turntable, the base and the puzzle from the work area.")
             path = args.calibration or newest_calibration()
             log(f"calibration: {path}")
             cal = Homography.load(path)
-        image = robot.grab_image()
-        if image is None:
-            raise SystemExit("the camera returned no image")
-        h_px, w_px = image.shape[:2]
+        w_px, h_px = camera_image_size(robot)
         to_ring = ring_in_flange()
         flange_of_ring = np.linalg.inv(to_ring)
         scene = free_scene()
@@ -671,25 +1045,39 @@ def cmd_hoop(args, log: Log) -> dict:
 
 @dataclass
 class ChainRecord:
-    """What a run of the timing chain recorded: get_q samples and move_to_q calls."""
-    samples: list = field(default_factory=list)  # (t at the middle of the get_q round trip, q)
-    calls: list = field(default_factory=list)  # (send time, move_to_q duration)
+    """What a run of the timing chain recorded: get_q samples and move_to_q calls.
+
+    Attributes:
+        samples: (time at the middle of the get_q round trip [s], q [rad]) per poll.
+        calls: (send time [s], move_to_q call duration [s]) per move.
+    """
+    samples: list = field(default_factory=list)
+    calls: list = field(default_factory=list)
 
     def sample(self, robot) -> None:
-        """Polls get_q once and records it."""
+        """Poll get_q once and record it (time.monotonic clock)."""
         a = time.monotonic()
         q = robot.get_q()
         self.samples.append((0.5 * (a + time.monotonic()), q))
 
     def call_times(self) -> list[float]:
-        """The send times of the moves so far."""
+        """Return the send times of the moves so far [s]."""
         return [c[0] for c in self.calls]
 
 
 def start_grabber(robot, stop: threading.Event, grabs: list) -> threading.Thread:
-    """Opens the camera and starts a thread grabbing until @stop (durations into @grabs)."""
+    """Open the camera and start a thread grabbing images until @stop is set.
+
+    Args:
+        robot: The robot (its grab_image).
+        stop: Set it to stop the thread.
+        grabs: Each grab's duration [s] is appended here.
+
+    Returns:
+        The running thread (daemon), after a 1 s head start.
+    """
     def grabber():
-        """Grabs images until stopped, recording each grab's duration."""
+        """Grab images until stopped, recording each grab's duration."""
         while not stop.is_set():
             t0 = time.monotonic()
             robot.grab_image()
@@ -702,8 +1090,21 @@ def start_grabber(robot, stop: threading.Event, grabs: list) -> threading.Thread
 
 
 def send_chain(robot, timing, targets: list, q_start: np.ndarray, rec: ChainRecord) -> float:
-    """Sends @targets like the executor (each GUARD before the previous predicted end,
-    get_q polled meanwhile); returns the last move's predicted end."""
+    """Send @targets like the executor does, polling get_q in between.
+
+    Each move is sent GUARD (plus the command delay) before the previous move's
+    predicted end, the prediction redone with the real send times.
+
+    Args:
+        robot: The robot.
+        timing: The robot timing model.
+        targets: The configurations to move through [rad].
+        q_start: The configuration at the start [rad].
+        rec: Where the samples and calls are recorded.
+
+    Returns:
+        The last move's predicted end [s] (time.monotonic clock).
+    """
     prev_end = None
     for q in targets:
         if prev_end is not None:  # poll until it is time to send (as the executor does)
@@ -718,7 +1119,16 @@ def send_chain(robot, timing, targets: list, q_start: np.ndarray, rec: ChainReco
 
 
 def lateness_rows(moves: list, rec: ChainRecord) -> list[dict]:
-    """Per move: how late the real move is against the model (the arrival error)."""
+    """Compute per move how late the real move is against the model (the arrival error).
+
+    Args:
+        moves: The timing model's predicted moves (q_from, q_to, t0, t_end, time_at).
+        rec: The recorded samples and calls.
+
+    Returns:
+        One row per move: {"move", "move_to_q_s", "predicted_end", "error_s",
+        "error_spread_s", "samples", "sample_period_s"} (times in [s]).
+    """
     ts = np.array([t for t, _ in rec.samples])
     qq = np.array([q for _, q in rec.samples])
     period = float(np.median(np.diff(ts))) if len(ts) > 1 else float("nan")
@@ -740,8 +1150,19 @@ def lateness_rows(moves: list, rec: ChainRecord) -> list[dict]:
 
 
 def run_chain(robot, timing, camera_thread: bool, log: Log) -> list[dict]:
-    """The chain sent like the executor (each move GUARD before the previous predicted
-    end); get_q polled in the same thread; optionally a camera thread grabbing."""
+    """Run the timing chain once, sent like the executor, and measure its lateness.
+
+    get_q is polled in the sending thread; optionally a camera thread grabs meanwhile.
+
+    Args:
+        robot: The robot (at q_home, speed set).
+        timing: The robot timing model.
+        camera_thread: Grab images in a parallel thread.
+        log: The check's log (unused here; kept for the callers).
+
+    Returns:
+        lateness_rows(), plus a {"grab_s_median", "grabs"} row with the camera thread.
+    """
     stop = threading.Event()
     grabs = []
     thread = start_grabber(robot, stop, grabs) if camera_thread else None
@@ -762,7 +1183,13 @@ def run_chain(robot, timing, camera_thread: bool, log: Log) -> list[dict]:
 
 
 def log_timing_run(label: str, rows: list[dict], log: Log) -> None:
-    """Logs one run of the chain: each move's lateness, the camera, the summary."""
+    """Log one run of the chain: each move's lateness, the camera, the summary.
+
+    Args:
+        label: The run's name.
+        rows: run_chain()'s rows.
+        log: The check's log.
+    """
     moves = [r for r in rows if "move" in r]
     log(f"\n{label} (get_q every {1000 * moves[0]['sample_period_s']:.0f} ms; the "
         f"lateness fitted over each whole move):")
@@ -780,7 +1207,18 @@ def log_timing_run(label: str, rows: list[dict], log: Log) -> None:
 
 
 def cmd_timing(args, log: Log) -> dict:
-    """The timing chain without and with a camera thread: real vs predicted arrivals."""
+    """Check timing: the chain without and with a camera thread, real vs predicted arrivals.
+
+    Args:
+        args: The parsed command line.
+        log: The check's log.
+
+    Returns:
+        The summary: {"plain": rows, "camera": rows} (see run_chain).
+
+    Raises:
+        SystemExit: The chain collides in the soft model.
+    """
     from execution.timing import RobotTiming
     with connected(args, log) as (robot, sim):
         timing = RobotTiming(robot, TIMING_SPEED)
@@ -808,15 +1246,31 @@ def cmd_timing(args, log: Log) -> dict:
 
 @dataclass
 class TrackerRun:
-    """The camera tracker against the orbit fit: drift samples, losses, measurement ages."""
-    drift: list = field(default_factory=list)  # (time, tracker - fit [rad])
+    """The camera tracker against the orbit fit.
+
+    Attributes:
+        drift: (time [s], tracker angle - fit angle [rad]) per poll.
+        lost: How many times the latest measurement became older than 1 s.
+        ages: The latest measurement's age at each poll [s].
+    """
+    drift: list = field(default_factory=list)
     lost: int = 0
     ages: list = field(default_factory=list)
 
 
 def turntable_calibration(args, sim):
-    """The calibration for the turntable check; on the simulator also sets up the
-    spinning task, on the real robot asks for the set-up."""
+    """Set up the turntable check and return its calibration.
+
+    On the simulator: the task at a random placement (seed 3), spinning; on the real
+    robot: ``--calibration`` and the operator's confirmation of the set-up.
+
+    Args:
+        args: The parsed command line.
+        sim: The simulator process, or None.
+
+    Raises:
+        SystemExit: No --calibration on the real robot, or the operator aborted.
+    """
     from perception.homography import Homography
     if sim is not None:
         from common.contracts import OMEGA
@@ -832,7 +1286,18 @@ def turntable_calibration(args, sim):
 
 
 def detect_base_series(robot, detector, calibration, n_images: int, log: Log) -> list:
-    """The base measured in @n_images images, one a second (those with markers)."""
+    """Measure the base in @n_images images, one a second.
+
+    Args:
+        robot: The robot (its camera).
+        detector: The ArUco detector.
+        calibration: The camera calibration.
+        n_images: How many images.
+        log: The check's log.
+
+    Returns:
+        The base measurements (perception.turntable_orbit) of the images with markers.
+    """
     from perception.turntable_orbit import MARKER_HEIGHT_ABOVE_TABLE_M, capture_series, measure_base
     marker_z = calibration.table_z_m + MARKER_HEIGHT_ABOVE_TABLE_M
     found = []
@@ -847,7 +1312,13 @@ def detect_base_series(robot, detector, calibration, n_images: int, log: Log) ->
 
 
 def log_orbit_fit(fit, n_found: int, log: Log) -> None:
-    """Logs the orbit fit: axis, offset, period, direction, residuals."""
+    """Log the orbit fit: axis, offset, period, direction, residuals.
+
+    Args:
+        fit: The orbit fit (perception.turntable_orbit.fit_orbit).
+        n_found: The number of images it is fitted from.
+        log: The check's log.
+    """
     model = fit.model
     log(f"\norbit fit from {n_found} images: axis ({1000 * model.axis_xy[0]:.1f}, "
         f"{1000 * model.axis_xy[1]:.1f}) mm, offset {1000 * fit.radius_m:.1f} mm, period "
@@ -856,7 +1327,19 @@ def log_orbit_fit(fit, n_found: int, log: Log) -> None:
 
 
 def track_against_fit(cam, model, seconds: float) -> TrackerRun:
-    """Polls the running camera tracker every 0.5 s for @seconds: its angle minus the fit's."""
+    """Poll the running camera tracker every 0.5 s: its angle minus the fit's.
+
+    Args:
+        cam: The running CameraPhaseTracker.
+        model: The fitted TurntableModel.
+        seconds: How long to poll [s].
+
+    Returns:
+        The TrackerRun.
+
+    Raises:
+        SystemExit: The tracker did not confirm the rotation within 15 s.
+    """
     run = TrackerRun()
     if not cam.wait_ready(timeout=15.0):
         raise SystemExit("the camera tracker did not confirm the rotation in 15 s")
@@ -878,7 +1361,19 @@ def track_against_fit(cam, model, seconds: float) -> TrackerRun:
 
 
 def cmd_turntable(args, log: Log) -> dict:
-    """The orbit fit on the spinning turntable, then the camera tracker against it."""
+    """Check turntable: the orbit fit on the spinning turntable, then the tracker against it.
+
+    Args:
+        args: The parsed command line (``images``, ``track``).
+        log: The check's log.
+
+    Returns:
+        The summary: detections, axis, offset, period, direction, residuals, the
+        tracker's drift [deg] and its losses.
+
+    Raises:
+        SystemExit: Fewer than 4 detections.
+    """
     from perception.aruco_block_detector import ArucoBlockDetector
     from perception.turntable_orbit import fit_orbit
     from perception.advanced_aruco import AdvancedArucoFinder
@@ -913,8 +1408,17 @@ def cmd_turntable(args, log: Log) -> dict:
 # --- fov ---
 
 def fov_calibration(args, sim):
-    """The calibration for the fov check (None: markers only); the simulator's task is
-    placed at random."""
+    """Set up the fov check and return its calibration.
+
+    On the simulator the task is placed at random (seed 0).
+
+    Args:
+        args: The parsed command line.
+        sim: The simulator process, or None.
+
+    Returns:
+        The calibration, or None (no --calibration: markers only, no positions).
+    """
     from perception.homography import Homography
     if sim is not None:
         place_random_task(sim, 0)
@@ -925,8 +1429,18 @@ def fov_calibration(args, sim):
 
 
 def describe_markers(image, t: float, robot, detector, calibration) -> tuple[dict, str]:
-    """The markers in @image (and the base's position, with a calibration): the
-    sample's row and its text."""
+    """Describe the markers in @image and, with a calibration, the base's position.
+
+    Args:
+        image: The camera image.
+        t: The time the image was asked for [s] (the camera delay is subtracted).
+        robot: The robot (its camera_delay).
+        detector: The ArUco detector.
+        calibration: The camera calibration, or None.
+
+    Returns:
+        (the sample's row {"t", "markers"[, "x_mm", "y_mm"]}, its text for the log).
+    """
     from perception.turntable_orbit import MARKER_HEIGHT_ABOVE_TABLE_M, measure_base
     pose = detector.detect(image)
     text = "no markers"
@@ -944,7 +1458,17 @@ def describe_markers(image, t: float, robot, detector, calibration) -> tuple[dic
 
 
 def cmd_fov(args, log: Log) -> dict:
-    """Every second: the markers the camera sees and where the base is (Ctrl+C ends)."""
+    """Check fov: every second the markers the camera sees and where the base is.
+
+    Ctrl+C ends it on the real robot; the simulator takes ``--images`` samples.
+
+    Args:
+        args: The parsed command line.
+        log: The check's log.
+
+    Returns:
+        The summary: {"samples": rows} (see describe_markers).
+    """
     from perception.aruco_block_detector import ArucoBlockDetector
     with connected(args, log) as (robot, sim):
         calibration = fov_calibration(args, sim)
@@ -979,12 +1503,22 @@ def cmd_fov(args, log: Log) -> dict:
 # camera gives the turntable's angle, and the check prints the model's gap of the
 # waiting pose at that angle (no margins) for comparison with a caliper / feeler gauge.
 
-WAIT_SPEED = 0.2  # the moves to the waiting pose and back (low)
-WAIT_TABLE_STEP = 15.0  # deg, the gap table printed first
+WAIT_SPEED = 0.2  # relative speed of the moves to the waiting pose and back (low)
+WAIT_TABLE_STEP = 15.0  # [deg] the step of the gap table printed first
 
 
 def load_run(run: str) -> tuple[Path, dict]:
-    """A run_solver folder (a path, or a name under results/runs) and its summary.json."""
+    """Load a run_solver run's summary.json.
+
+    Args:
+        run: The run's folder, or its name under results/runs.
+
+    Returns:
+        (the folder, its summary.json as a dict).
+
+    Raises:
+        SystemExit: The folder has no summary.json.
+    """
     folder = Path(run)
     if not folder.exists():
         folder = paths.RUNS / run
@@ -995,8 +1529,18 @@ def load_run(run: str) -> tuple[Path, dict]:
 
 
 def run_waiting(summary: dict):
-    """The run's fitted model, its waiting pose [rad], start angle [rad], entry [m] and
-    hoop-puzzle margin [m]."""
+    """Read a run's waiting pose from its summary.
+
+    Args:
+        summary: The run's summary.json.
+
+    Returns:
+        (fitted TurntableModel, waiting pose [rad], start angle [rad], entry [m],
+        hoop-puzzle margin [m]).
+
+    Raises:
+        SystemExit: The run logged no waiting pose (runs before commit b9c7295).
+    """
     from common.contracts import TurntableModel
     m = summary["phases"]["Phase 1: turntable model"]["model"]
     p2 = summary["phases"]["Phase 2: plan"]
@@ -1012,8 +1556,19 @@ def run_waiting(summary: dict):
 
 
 def theta_from_base(model, xy: np.ndarray, yaw: float) -> tuple[float, float]:
-    """The turntable angle at which the model's base has the measured yaw (0.1 deg), and
-    how far the measured base is from the model's base there [m] (the placement check)."""
+    """Find the turntable angle at which the model's base has the measured yaw.
+
+    Searched on a 0.1 deg grid.
+
+    Args:
+        model: The run's TurntableModel.
+        xy: The measured base position [m].
+        yaw: The measured base yaw [rad].
+
+    Returns:
+        (the angle [rad], how far the measured base is from the model's base there [m],
+        a check that the placement is still the run's).
+    """
     grid = np.deg2rad(np.arange(0.0, 360.0, 0.1))
     yaws = np.array([np.arctan2(T[1, 0], T[0, 0]) for T in map(model.base_T, grid)])
     k = int(np.argmin(np.abs(np.angle(np.exp(1j * (yaws - yaw))))))
@@ -1021,12 +1576,26 @@ def theta_from_base(model, xy: np.ndarray, yaw: float) -> tuple[float, float]:
 
 
 def relative_deg(model, theta: float, theta_start: float) -> float:
-    """How far the turntable is before (+) its start angle, in its turning direction [deg]."""
+    """Return how far the turntable is before (+) its start angle, along its turning [deg].
+
+    Args:
+        model: The TurntableModel (its direction).
+        theta: The turntable angle [rad].
+        theta_start: The plan's start angle [rad].
+    """
     return float(np.rad2deg(((theta_start - theta) * model.direction) % (2 * np.pi)))
 
 
 def wait_gap_table(scene, model, q: np.ndarray, theta_start: float, log: Log) -> None:
-    """The model's gap of the waiting pose at every WAIT_TABLE_STEP before the start."""
+    """Log the model's gap of the waiting pose at every WAIT_TABLE_STEP before the start.
+
+    Args:
+        scene: The soft scene without margins.
+        model: The run's TurntableModel.
+        q: The waiting pose [rad].
+        theta_start: The plan's start angle [rad].
+        log: The check's log.
+    """
     log(f"\nthe model's gap of the waiting pose (no margins; degrees of turn before the "
         f"start angle {np.rad2deg(theta_start):+.1f} deg):")
     rows = []
@@ -1040,8 +1609,22 @@ def wait_gap_table(scene, model, q: np.ndarray, theta_start: float, log: Log) ->
 
 
 def waitpose_setup(args, sim, model, theta_start: float, summary: dict):
-    """The calibration; on the simulator the run's placement, the turntable half a turn
-    away from the start angle, standing."""
+    """Set up the waitpose check and return its calibration.
+
+    On the simulator: the run's placement, the turntable standing half a turn from the
+    start angle. On the real robot: ``--calibration``, else the run's own (its path
+    relative to the repo root).
+
+    Args:
+        args: The parsed command line.
+        sim: The simulator process, or None.
+        model: The run's TurntableModel.
+        theta_start: The plan's start angle [rad].
+        summary: The run's summary.json.
+
+    Raises:
+        SystemExit: No calibration given or named by the run.
+    """
     from perception.homography import Homography
     if sim is not None:
         from common.placement import Placement
@@ -1058,17 +1641,27 @@ def waitpose_setup(args, sim, model, theta_start: float, summary: dict):
     return Homography.load(cal)
 
 
-def move_along(robot, qs: list, log: Log) -> None:
-    """Moves through @qs one by one, each to a standstill."""
-    for q in qs:
-        robot.move_to_q(q)
-        robot.wait_for_motion_stop()
-    log(f"  at {np.rad2deg(robot.get_q()).round(1).tolist()} deg")
-
-
 def watch_wait_gap(robot, sim, model, scene, q, theta_start, calibration, args, log) -> list:
-    """Every second: the turntable's angle from the base markers, the model's gap of the
-    waiting pose there, and how far the base is from the run's model (Ctrl+C ends)."""
+    """Watch the model's gap of the waiting pose while the turntable is turned by hand.
+
+    Every second: the turntable's angle from the base markers, the model's gap of the
+    waiting pose there, and how far the base is from the run's model. Ctrl+C ends it
+    on the real robot; the simulator takes ``--images`` samples.
+
+    Args:
+        robot: The robot (in the waiting pose).
+        sim: The simulator process, or None (with it: the angle's error to the truth).
+        model: The run's TurntableModel.
+        scene: The soft scene without margins.
+        q: The waiting pose [rad].
+        theta_start: The plan's start angle [rad].
+        calibration: The camera calibration.
+        args: The parsed command line.
+        log: The check's log.
+
+    Returns:
+        One row per sample with markers.
+    """
     from perception.aruco_block_detector import ArucoBlockDetector
     from perception.turntable_orbit import MARKER_HEIGHT_ABOVE_TABLE_M, measure_base
     detector = ArucoBlockDetector()
@@ -1106,9 +1699,23 @@ def watch_wait_gap(robot, sim, model, scene, q, theta_start, calibration, args, 
 
 
 def cmd_waitpose(args, log: Log) -> dict:
-    """A run's waiting pose against the real puzzle: there with the turntable stopped,
-    then the model's gap at the angle the camera sees while the turntable is turned by
-    hand; back to q_home."""
+    """Check waitpose: a run's waiting pose against the real puzzle.
+
+    The robot goes to the waiting pose along the run's kind of approach with the
+    turntable stopped; then the model's gap at the angle the camera sees while the
+    turntable is turned by hand; back to q_home.
+
+    Args:
+        args: The parsed command line (``run``).
+        log: The check's log.
+
+    Returns:
+        The summary: the run, waiting pose, start angle, entry, approach, samples and
+        the operator's note.
+
+    Raises:
+        SystemExit: No --run, or no approach to the waiting pose.
+    """
     from execution.timing import RobotTiming
     from planning.approach import plan_approach
     from planning.soft_collision import SoftScene
@@ -1154,7 +1761,7 @@ def cmd_waitpose(args, log: Log) -> dict:
 
 
 # --- geometry ---
-# The static geometry test (user, 2026-12-05): the turntable STOPPED, the base measured
+# The static geometry test (designed 2026-12-05): the turntable STOPPED, the base measured
 # by the camera, the hoop put where the model says the puzzle is: a waiting pose with
 # the ring square to the top bar and coaxial with it (entry GEOMETRY_ENTRIES before the
 # open end), then closer, then over the bar. At each stop the check prints what the
@@ -1163,15 +1770,30 @@ def cmd_waitpose(args, log: Log) -> dict:
 # measured values. Repeated at several turntable angles: if the model holds every time,
 # the problem is in perception while spinning; if not, in the geometry model.
 
-GEOMETRY_SPEED = 0.2
-GEOMETRY_ENTRIES = (0.030, 0.015, -0.015)  # m before the open end (negative: over the bar)
-GEOMETRY_PRE = 0.10  # m: the pose before the first stop, this much farther out along the bar
+GEOMETRY_SPEED = 0.2  # relative speed of the geometry and base checks' moves (low)
+GEOMETRY_ENTRIES = (0.030, 0.015, -0.015)  # [m] before the open end (negative: over the bar)
+GEOMETRY_PRE = 0.10  # [m] the pose before the first stop, this much farther out along the bar
 GEOMETRY_IMAGES = 5  # images of the standing base, averaged
+SIM_ROUND_ANGLES = (0.0, 290.0, 97.0, 330.0)  # [deg] geometry/base --sim: turntable per round
 
 
 def static_base(robot, detector, calibration, log: Log, with_ids: bool = False):
-    """The standing base from GEOMETRY_IMAGES images: xy [m] (median), yaw [rad] (mean);
-    with @with_ids also the marker ids seen (sorted, over all images)."""
+    """Measure the standing base from GEOMETRY_IMAGES images.
+
+    Args:
+        robot: The robot (its camera).
+        detector: The ArUco detector.
+        calibration: The camera calibration.
+        log: The check's log.
+        with_ids: Also return the marker ids seen.
+
+    Returns:
+        (xy [m] (median), yaw [rad] (circular mean)), plus the marker ids seen over all
+        images (sorted) with @with_ids.
+
+    Raises:
+        SystemExit: The base was found in fewer than 3 images.
+    """
     from perception.turntable_orbit import MARKER_HEIGHT_ABOVE_TABLE_M, measure_base_pose
     marker_z = calibration.table_z_m + MARKER_HEIGHT_ABOVE_TABLE_M
     found, ids = [], set()
@@ -1194,7 +1816,12 @@ def static_base(robot, detector, calibration, log: Log, with_ids: bool = False):
 
 
 def static_model(xy: np.ndarray, yaw: float):
-    """A standing TurntableModel (theta 0) whose base is at the measured xy and yaw."""
+    """Build a standing TurntableModel whose base (at theta 0) is at the measured pose.
+
+    Args:
+        xy: The base position [m].
+        yaw: The base yaw [rad].
+    """
     from common.contracts import TurntableModel
     zero = TurntableModel(axis_xy=np.zeros(2), base_offset=np.zeros(2), base_yaw=0.0,
                           direction=1, omega=0.0)
@@ -1205,10 +1832,21 @@ def static_model(xy: np.ndarray, yaw: float):
 
 
 def ring_vs_bar(model, q: np.ndarray, kin, theta: float = 0.0) -> dict:
-    """What to measure with the hoop at q and the puzzle where @model puts it [mm]: the
-    gap from the bar's open end face to the ring's face toward the puzzle (along the bar;
-    negative once that face is over the bar, as measured at the lab), and the gaps
-    between the hole's edge and the bar's faces (above, below, robot side, far side)."""
+    """Compute what to measure with the hoop at @q and the puzzle where @model puts it.
+
+    Args:
+        model: The TurntableModel.
+        q: The robot's configuration [rad].
+        kin: The kinematics (its fk).
+        theta: The turntable angle [rad].
+
+    Returns:
+        GEOMETRY_WHAT's keys [mm]: "axial", the gap from the bar's open end face to the
+        ring's face toward the puzzle along the bar (negative once that face is over
+        the bar, as measured at the lab), and the gaps between the hole's edge and the
+        bar's faces ("above", "below", "robot side", "far side"); plus "ring tilt deg",
+        the ring's tilt from square to the bar [deg].
+    """
     from common.hoop_pose import ring_in_flange
     from planning.wire import BAR_HALF, OPEN_END_X, RING_INNER_RADIUS, RING_THICKNESS, TOP_Z
     P = model.puzzle_T(theta)
@@ -1229,7 +1867,7 @@ def ring_vs_bar(model, q: np.ndarray, kin, theta: float = 0.0) -> dict:
             "ring tilt deg": float(np.rad2deg(np.arccos(min(1.0, abs(n[0])))))}
 
 
-GEOMETRY_WHAT = {
+GEOMETRY_WHAT = {  # the geometry check's measured gaps: key -> how to measure it
     "axial": "bar's open end face -> the ring's face toward the puzzle, along the bar "
              "(NEGATIVE once that face is over the bar)",
     "above": "hole edge -> bar, above the bar",
@@ -1239,22 +1877,35 @@ GEOMETRY_WHAT = {
 
 
 def geometry_poses(kin, scene, model, log: Log) -> list[np.ndarray] | None:
-    """q_home, the pose GEOMETRY_PRE out, then one per GEOMETRY_ENTRIES: the ring square
-    to the bar (tilt 0, any roll), the first the freest, each next the IK closest to the
-    previous; None if no free route."""
+    """Plan the geometry check's route against the soft model.
+
+    q_home, the pose GEOMETRY_PRE further out, then one pose per GEOMETRY_ENTRIES: the
+    ring square to the bar (tilt 0, any roll); the first stop tried freest first (the
+    20 freest), each next the IK closest to the previous.
+
+    Args:
+        kin: The robot (kinematics, q_home).
+        scene: The soft scene of the measured base.
+        model: The standing TurntableModel.
+        log: The check's log.
+
+    Returns:
+        The route's configurations [rad], or None if there is no free route.
+    """
     from common.hoop_pose import candidates, orientation_grid
     from execution.timing import RobotTiming
     from planning.wire import wire_path
     grid = orientation_grid(tilts=np.array([0.0]))
 
     def at(entry):
+        """Return the free poses [rad] with the ring square to the bar @entry [m] before its end."""
         qs, _ = candidates(kin, model.checkpoint_T(wire_path(0, entry), 0, 0.0), grid, face=-1)
         return [q for q in qs if scene.clearance(q, 0.0).free]
 
     first = at(GEOMETRY_ENTRIES[0])
     if not first:
         P = model.puzzle_T(0.0)
-        tip = P @ np.array([0.085, 0.0, 0.155, 1.0])
+        tip = P @ np.array([0.085, 0.0, 0.155, 1.0])  # about the open end [m], puzzle frame
         out = P[:2, 0] / np.linalg.norm(P[:2, 0])  # the top bar's outward direction
         away = float(np.rad2deg(np.arccos(np.clip(np.dot(out, tip[:2] / np.linalg.norm(tip[:2])),
                                                   -1, 1))))
@@ -1289,32 +1940,23 @@ def geometry_poses(kin, scene, model, log: Log) -> list[np.ndarray] | None:
     return None
 
 
-def check_moves_static(scene, timing, qs):
-    """check_moves with the turntable standing at 0."""
-    from planning.moves import check_moves
-    return check_moves(scene, lambda t: 0.0, 0.0, timing, np.array(qs), np.zeros(len(qs), int))
-
-
-def ask_measured(args) -> dict:
-    """The operator's measured values [mm] (blank: not measured)."""
-    out = {}
-    if args.sim:
-        return out
-    for key, what in GEOMETRY_WHAT.items():
-        while True:
-            text = input(f"    measured {key} [mm] ({what}; blank = skip): ").strip()
-            if not text:
-                break
-            try:
-                out[key] = float(text.replace(",", "."))
-                break
-            except ValueError:
-                print("    a number in mm, please")
-    return out
-
-
 def geometry_round(robot, sim, calibration, args, log: Log, k: int) -> dict:
-    """One turntable angle: the base measured, the poses visited, model vs measured."""
+    """Run one round of the geometry check at the current turntable angle.
+
+    The base measured, the poses visited, at each the model's gaps against the
+    measured ones (on the simulator: against the true puzzle's).
+
+    Args:
+        robot: The robot.
+        sim: The simulator process, or None.
+        calibration: The camera calibration.
+        args: The parsed command line.
+        log: The check's log.
+        k: The round's number.
+
+    Returns:
+        The round's row: the base, and the stops (or "route": None).
+    """
     from perception.aruco_block_detector import ArucoBlockDetector
     from planning.soft_collision import SoftScene
     log(f"\n=== round {k}: turntable standing ===")
@@ -1339,8 +1981,7 @@ def geometry_round(robot, sim, calibration, args, log: Log, k: int) -> dict:
         if i > 0:
             confirm(args, f"Next: the ring {1000 * entry:+.0f} mm "
                           f"{'before the open end' if entry > 0 else '(OVER the bar)'} "
-                          f"(Enter; anything else skips the rest and goes back).") \
-                if not args.sim else None
+                          f"(Enter; anything else skips the rest and goes back).")
             move_along(robot, [route[2 + i]], log)
         q = robot.get_q()
         pred = ring_vs_bar(model, q, robot)
@@ -1351,10 +1992,8 @@ def geometry_round(robot, sim, calibration, args, log: Log, k: int) -> dict:
                 line += f"   truth {ring_vs_bar(truth, q, robot, truth_theta)[key]:7.1f}"
             log(line)
         log(f"    (the ring is tilted {pred['ring tilt deg']:.1f} deg from square to the bar)")
-        measured = ask_measured(args)
-        for key, value in measured.items():
-            log(f"    measured {key}: {value:.1f} mm, model {pred[key]:.1f} mm, "
-                f"difference {value - pred[key]:+.1f} mm")
+        measured = ask_values(args, GEOMETRY_WHAT)
+        log_measured(measured, pred, log)
         stops.append({"entry_mm": 1000 * entry, "q_deg": np.rad2deg(q).tolist(),
                       "model_mm": pred, "measured_mm": measured,
                       **({"truth_mm": ring_vs_bar(truth, q, robot, truth_theta)}
@@ -1366,7 +2005,14 @@ def geometry_round(robot, sim, calibration, args, log: Log, k: int) -> dict:
 
 
 def sim_truth_model(sim):
-    """The simulator's true standing task as a TurntableModel."""
+    """Return the simulator's true standing task as a TurntableModel.
+
+    Args:
+        sim: The simulator process, its ``placement`` set by standing_task_calibration.
+
+    Returns:
+        The TurntableModel, or None if the simulator has no placement recorded.
+    """
     from common.contracts import TurntableModel
     p = sim.placement if hasattr(sim, "placement") else None
     if p is None:
@@ -1377,52 +2023,35 @@ def sim_truth_model(sim):
 
 
 def cmd_geometry(args, log: Log) -> dict:
-    """The static geometry test at several turntable angles (see above)."""
-    from perception.homography import Homography
+    """Check geometry: the static geometry test at several turntable angles (see above).
+
+    Args:
+        args: The parsed command line (``rounds``, ``seed`` on the simulator).
+        log: The check's log.
+
+    Returns:
+        The summary: {"rounds": [geometry_round() rows]}.
+    """
     rounds = []
     with connected(args, log) as (robot, sim):
-        if sim is not None:
-            from common.cell import WORK_AREA_XY
-            from common.placement import TaskScene
-            placement = TaskScene().random_placement(np.random.default_rng(args.seed),
-                                                     WORK_AREA_XY)
-            sim.set_placement(placement)
-            sim.placement = placement
-            calibration = simulated_calibration()
-        else:
-            cal = args.calibration or newest_calibration()
-            log(f"calibration: {cal}")
-            calibration = Homography.load(cal)
+        calibration = standing_task_calibration(args, sim, log)
         for k in range(1, 10 ** 6):
-            if sim is not None:
-                if k > args.rounds:
-                    break
-                sim.set_turntable(np.deg2rad((0.0, 290.0, 97.0, 330.0)[(k - 1) % 4]), 0.0)
-            else:
-                answer = input(f"\n>>> Round {k}: turn the turntable by hand to a new angle and "
-                               f"leave it STOPPED (base and puzzle in view). Enter to measure, "
-                               f"q to finish: ").strip().lower()
-                if answer == "q":
-                    break
+            if not next_round(sim, k, args.rounds, SIM_ROUND_ANGLES,
+                              "turn the turntable by hand to a new angle and leave it STOPPED "
+                              "(base and puzzle in view)."):
+                break
             rounds.append(geometry_round(robot, sim, calibration, args, log, k))
     log_geometry_summary(rounds, log)
     return {"rounds": rounds}
 
 
-def newest_calibration(required: bool = True) -> Path | None:
-    """The newest real calibration in data/calibration (None if there is none and not
-    @required)."""
-    files = sorted((p for p in CALIBRATION_DIR.glob("homography_*.json") if "_sim" not in p.name),
-                   key=lambda p: p.stat().st_mtime)
-    if not files:
-        if not required:
-            return None
-        raise SystemExit("no calibration: run 'lab_check.py calibrate' or pass --calibration")
-    return files[-1]
-
-
 def log_geometry_summary(rounds: list, log: Log) -> None:
-    """Measured minus model per quantity over all rounds and stops."""
+    """Log measured minus model per quantity over all rounds and stops.
+
+    Args:
+        rounds: geometry_round()'s rows.
+        log: The check's log.
+    """
     diffs: dict = {}
     for r in rounds:
         for s in r.get("stops", []):
@@ -1443,11 +2072,11 @@ def log_geometry_summary(rounds: list, log: Log) -> None:
 # face BASE_HOVER above the base plate's top; the operator measures from the ring's
 # outer edge (straight down) to the base plate's four outer edges and the height. The
 # base is a 125 mm square (models/meshes/base.stl), its centre the base frame's origin.
-BASE_HALF = 0.0625  # m, half the base plate's side
-BASE_PLATE_TOP = 0.005  # m, the white plate's top in the base frame (the markers' relief +0.6 mm)
-BASE_HOVER = 0.030  # m, the ring's lower face above the plate's top
-BASE_PRE = 0.10  # m, the pose before: this much higher
-BASE_WHAT = {
+BASE_HALF = 0.0625  # [m] half the base plate's side
+BASE_PLATE_TOP = 0.005  # [m] the white plate's top in the base frame (the markers' relief +0.6 mm)
+BASE_HOVER = 0.030  # [m] the ring's lower face above the plate's top
+BASE_PRE = 0.10  # [m] the pose before: this much higher
+BASE_WHAT = {  # the base check's measured gaps: key -> how to measure it
     "near": "ring's outer edge -> base edge, on the side TOWARD the robot",
     "far": "ring's outer edge -> base edge, on the side AWAY from the robot",
     "left": "ring's outer edge -> base edge, on the LEFT as in the camera image (seen "
@@ -1458,7 +2087,16 @@ BASE_WHAT = {
 
 
 def without_puzzle(scene):
-    """@scene without the puzzle (removed from the base for the base check)."""
+    """Drop the puzzle from @scene (removed from the base for the base check).
+
+    Edits the scene's private environment pairs in place.
+
+    Args:
+        scene: A planning.soft_collision.SoftScene.
+
+    Returns:
+        The same scene.
+    """
     tags = np.array(scene.obs.tag)
     ia, ib = scene._env_roots
     keep = tags[ib] != "puzzle"
@@ -1467,10 +2105,20 @@ def without_puzzle(scene):
 
 
 def ring_vs_base(model, q: np.ndarray, kin, theta: float = 0.0) -> dict:
-    """What to measure with the ring at q over the base where @model puts it [mm]: the
-    gaps from the ring's outer edge to the plate's edges toward/away from the robot and
-    left/right of it (each the plate edge whose normal is closest to that direction),
-    and the ring's lower face above the plate's top."""
+    """Compute what to measure with the ring at @q over the base where @model puts it.
+
+    Args:
+        model: The TurntableModel.
+        q: The robot's configuration [rad].
+        kin: The kinematics (its fk).
+        theta: The turntable angle [rad].
+
+    Returns:
+        BASE_WHAT's keys [mm]: the gaps from the ring's outer edge to the plate's edges
+        toward ("near") / away from ("far") the robot and "left" / "right" of it (each
+        the plate edge whose normal is closest to that direction), and "height", the
+        ring's lower face above the plate's top; plus "ring tilt deg" [deg].
+    """
     from common.hoop_pose import ring_in_flange
     from planning.wire import RING_OUTER_RADIUS, RING_THICKNESS
     B = model.base_T(theta)
@@ -1493,8 +2141,17 @@ def ring_vs_base(model, q: np.ndarray, kin, theta: float = 0.0) -> dict:
 
 
 def base_offset(meas: dict, pred: dict) -> dict:
-    """Where the real base centre is relative to the camera's [mm]: toward the robot's
-    far side and left (from the gaps measured on both sides), and higher."""
+    """Compute where the real base centre is relative to the camera's.
+
+    Args:
+        meas: The measured gaps [mm] (any subset of BASE_WHAT).
+        pred: The model's gaps [mm] (ring_vs_base).
+
+    Returns:
+        [mm] "far" (away from the robot) and "left" (as in the camera image), each only
+        if both its gaps were measured, and "lower" (the base lower than the model)
+        if the height was measured.
+    """
     out = {}
     for name, a, b in (("far", "near", "far"), ("left", "right", "left")):
         if a in meas and b in meas:  # the ring further toward b than the model: the base is the other way
@@ -1504,27 +2161,20 @@ def base_offset(meas: dict, pred: dict) -> dict:
     return out
 
 
-def ask_values(args, what: dict) -> dict:
-    """The operator's measured values [mm] for the keys of @what (blank: not measured)."""
-    out = {}
-    if args.sim:
-        return out
-    for key, text in what.items():
-        while True:
-            answer = input(f"    measured {key} [mm] ({text}; blank = skip): ").strip()
-            if not answer:
-                break
-            try:
-                out[key] = float(answer.replace(",", "."))
-                break
-            except ValueError:
-                print("    a number in mm, please")
-    return out
-
-
 def base_route(robot, scene, model, log: Log) -> list | None:
-    """q_home, the flat ring BASE_PRE above the target, the ring over the base centre:
-    checked in the soft model (without the puzzle); None if there is none."""
+    """Plan the base check's route: q_home, the flat ring BASE_PRE above, then over the centre.
+
+    Checked in the soft model (the caller removes the puzzle from it).
+
+    Args:
+        robot: The robot.
+        scene: The soft scene without the puzzle.
+        model: The standing TurntableModel of the measured base.
+        log: The check's log.
+
+    Returns:
+        The route's configurations [rad], or None if there is none.
+    """
     from execution.timing import RobotTiming
     from common.hoop_pose import ring_in_flange
     from planning.wire import RING_THICKNESS
@@ -1551,7 +2201,23 @@ def base_route(robot, scene, model, log: Log) -> list | None:
 
 
 def base_round(robot, sim, calibration, args, log: Log, k: int) -> dict:
-    """One placement: the base measured, the ring over its centre, model vs measured."""
+    """Run one round of the base check at the current placement.
+
+    The base measured, the ring flat over its centre, the model's gaps against the
+    measured ones (on the simulator the true ones are taken as measured).
+
+    Args:
+        robot: The robot.
+        sim: The simulator process, or None.
+        calibration: The camera calibration.
+        args: The parsed command line.
+        log: The check's log.
+        k: The round's number.
+
+    Returns:
+        The round's row: the base, marker ids and, if the route was free, the model,
+        measured and offset values [mm].
+    """
     from perception.aruco_block_detector import ArucoBlockDetector
     from planning.soft_collision import SoftScene
     log(f"\n=== round {k} ===")
@@ -1570,7 +2236,7 @@ def base_round(robot, sim, calibration, args, log: Log, k: int) -> dict:
     move_along(robot, route[1:], log)
     q = robot.get_q()
     pred = ring_vs_base(model, q, robot)
-    log(f"\n  the model says (mm), ring centred over the base:")
+    log("\n  the model says (mm), ring centred over the base:")
     truth = None
     if sim is not None:
         truth = ring_vs_base(sim_truth_model(sim), q, robot, sim.truth_angle(time.monotonic()))
@@ -1580,9 +2246,7 @@ def base_round(robot, sim, calibration, args, log: Log, k: int) -> dict:
     log(f"    (the ring is tilted {pred['ring tilt deg']:.1f} deg from flat)")
     measured = ask_values(args, BASE_WHAT) if truth is None else {
         key: truth[key] for key in BASE_WHAT}
-    for key, value in measured.items():
-        log(f"    measured {key}: {value:.1f} mm, model {pred[key]:.1f} mm, "
-            f"difference {value - pred[key]:+.1f} mm")
+    log_measured(measured, pred, log)
     off = base_offset(measured, pred)
     if off:
         log("  the real base centre vs the camera's: "
@@ -1598,35 +2262,25 @@ def base_round(robot, sim, calibration, args, log: Log, k: int) -> dict:
 
 
 def cmd_base(args, log: Log) -> dict:
-    """Where the camera puts the base centre, against a ruler (see above)."""
-    from perception.homography import Homography
+    """Check base: where the camera puts the base centre, against a ruler (see above).
+
+    Args:
+        args: The parsed command line (``rounds``, ``seed`` on the simulator).
+        log: The check's log.
+
+    Returns:
+        The summary: {"rounds": [base_round() rows]}.
+    """
     rounds = []
     with connected(args, log) as (robot, sim):
-        if sim is not None:
-            from common.cell import WORK_AREA_XY
-            from common.placement import TaskScene
-            placement = TaskScene().random_placement(np.random.default_rng(args.seed),
-                                                     WORK_AREA_XY)
-            sim.set_placement(placement)
-            sim.placement = placement
-            calibration = simulated_calibration()
-        else:
-            cal = args.calibration or newest_calibration()
-            log(f"calibration: {cal}")
-            calibration = Homography.load(cal)
+        calibration = standing_task_calibration(args, sim, log)
         for k in range(1, 10 ** 6):
-            if sim is not None:
-                if k > args.rounds:
-                    break
-                sim.set_turntable(np.deg2rad((0.0, 290.0, 97.0, 330.0)[(k - 1) % 4]), 0.0)
-            else:
-                answer = input(
-                    f"\n>>> Round {k}: the PUZZLE REMOVED from the base, the turntable "
-                    f"STOPPED. Suggested: round 1 marker 1 covered (only 2 visible), round 2 "
-                    f"marker 2 covered (only 1 visible), round 3 both visible, then other "
-                    f"turntable angles. Enter to measure, q to finish: ").strip().lower()
-                if answer == "q":
-                    break
+            if not next_round(sim, k, args.rounds, SIM_ROUND_ANGLES,
+                              "the PUZZLE REMOVED from the base, the turntable STOPPED. "
+                              "Suggested: round 1 marker 1 covered (only 2 visible), round 2 "
+                              "marker 2 covered (only 1 visible), round 3 both visible, then "
+                              "other turntable angles."):
+                break
             rounds.append(base_round(robot, sim, calibration, args, log, k))
     log("\n=== summary: the real base centre vs the camera's [mm] ===")
     for r in rounds:
@@ -1649,15 +2303,22 @@ def cmd_base(args, log: Log) -> dict:
 # Fittable: the best fit leaves at most OFFSET_FIT_RMS, the angles cover the circle
 # well enough to tell world from base (no gap between them over OFFSET_MAX_GAP), and the
 # other fit is clearly worse. The heights ("lower") are collected too (the table fit).
-OFFSET_FIT_RMS = 2.5  # mm, the fit's residual allowed (ruler ~1 mm + camera ~1 mm)
-OFFSET_MAX_GAP = 150.0  # deg, the largest gap between the base angles allowed
-OFFSET_MIN_ROUNDS = 4
-OFFSET_SIM_ANGLES = (0.0, 90.0, 180.0, 270.0)
+OFFSET_FIT_RMS = 2.5  # [mm] the fit's residual allowed (ruler ~1 mm + camera ~1 mm)
+OFFSET_MAX_GAP = 150.0  # [deg] the largest gap between the base angles allowed
+OFFSET_MIN_ROUNDS = 4  # rounds needed for a verdict (and the simulator's minimum)
+OFFSET_SIM_ANGLES = (0.0, 90.0, 180.0, 270.0)  # [deg] offset --sim: turntable per round
 
 
 def round_offset(row: dict) -> tuple[np.ndarray, np.ndarray] | None:
-    """A base round's offset (real base centre - camera's) [mm] as a world vector, and
-    the base's rotation (2x2, base frame -> world); None without both pairs of gaps."""
+    """Turn a base round's offset (real base centre - camera's) into a world vector.
+
+    Args:
+        row: A base_round() row.
+
+    Returns:
+        (the offset [mm] as a world xy vector, the base's rotation (2x2, base frame ->
+        world)), or None without both pairs of side gaps.
+    """
     off = row.get("offset_mm") or {}
     if "far" not in off or "left" not in off:
         return None
@@ -1670,7 +2331,7 @@ def round_offset(row: dict) -> tuple[np.ndarray, np.ndarray] | None:
 
 
 def largest_angle_gap(angles_deg: list[float]) -> float:
-    """The largest gap [deg] between the angles around the circle (360 for one)."""
+    """Return the largest gap [deg] between @angles_deg [deg] around the circle (360 for one)."""
     a = np.sort(np.mod(angles_deg, 360.0))
     if len(a) < 2:
         return 360.0
@@ -1678,8 +2339,18 @@ def largest_angle_gap(angles_deg: list[float]) -> float:
 
 
 def fit_offsets(rounds: list[tuple[np.ndarray, np.ndarray]]) -> dict:
-    """The three fits (world, base, both) of the rounds' offsets [mm]: the fitted
-    vectors and the residual RMS of each."""
+    """Fit the rounds' offsets three ways: world, base and both.
+
+    world: one constant world vector; base: one constant vector in the base's frame;
+    both: one of each (least squares, only with 3 or more rounds).
+
+    Args:
+        rounds: (world offset [mm], base rotation 2x2) per round (round_offset).
+
+    Returns:
+        {"world": {"world_mm", "rms_mm"}, "base": {"base_mm", "rms_mm"}[, "both":
+        {"world_mm", "base_mm", "rms_mm"}]} [mm].
+    """
     W = np.array([w for w, _ in rounds])
     Rs = [R for _, R in rounds]
     out = {}
@@ -1699,8 +2370,17 @@ def fit_offsets(rounds: list[tuple[np.ndarray, np.ndarray]]) -> dict:
 
 
 def offset_verdict(fits: dict, gap_deg: float, n: int) -> tuple[str, str]:
-    """(verdict, explanation): 'none', 'world', 'base', 'both', 'more data' or 'not
-    fittable'."""
+    """Decide whether the offset is a fixed one and in which frame.
+
+    Args:
+        fits: fit_offsets()'s result.
+        gap_deg: The largest gap between the rounds' base angles [deg].
+        n: The number of rounds.
+
+    Returns:
+        (verdict, explanation); the verdict is 'none', 'world', 'base', 'both', 'more
+        data' or 'not fittable'.
+    """
     if n < OFFSET_MIN_ROUNDS or gap_deg > OFFSET_MAX_GAP:
         why = []
         if n < OFFSET_MIN_ROUNDS:
@@ -1729,41 +2409,34 @@ def offset_verdict(fits: dict, gap_deg: float, n: int) -> tuple[str, str]:
 
 
 def cmd_offset(args, log: Log) -> dict:
-    """Base-check rounds at several base angles; decides whether the horizontal offset
-    is a fixed one, in which frame, and fits it (see above)."""
+    """Check offset: base rounds at several base angles; is the offset fixed, in which frame?
+
+    Fits the horizontal offset of the real base centre from the camera's three ways
+    (see above) and collects the heights for the table fit.
+
+    Args:
+        args: The parsed command line (``rounds``, ``seed``, ``fitted``).
+        log: The check's log.
+
+    Returns:
+        The summary: the rounds, TABLE_Z, and with fittable rounds the fits, the largest
+        angle gap and the verdict; with heights their mean and spread.
+    """
     from common.cell import TABLE_Z
-    from perception.homography import Homography
     rows = []
     log(f"TABLE_Z {1000 * TABLE_Z:.1f} mm ({'--fitted' if args.fitted else 'not fitted'})")
     with connected(args, log) as (robot, sim):
-        if sim is not None:
-            from common.cell import WORK_AREA_XY
-            from common.placement import TaskScene
-            placement = TaskScene().random_placement(np.random.default_rng(args.seed),
-                                                     WORK_AREA_XY)
-            sim.set_placement(placement)
-            sim.placement = placement
-            calibration = simulated_calibration()
-        else:
-            cal = args.calibration or newest_calibration()
-            log(f"calibration: {cal}")
-            calibration = Homography.load(cal)
+        calibration = standing_task_calibration(args, sim, log)
         for k in range(1, 10 ** 6):
             yaws = [r["base_yaw_deg"] for r in rows if round_offset(r) is not None]
-            if sim is not None:
-                if k > max(args.rounds, OFFSET_MIN_ROUNDS):
-                    break
-                sim.set_turntable(np.deg2rad(OFFSET_SIM_ANGLES[(k - 1) % 4]), 0.0)
-            else:
-                hint = ("leave the turntable where it is for now" if not yaws else
-                        f"turn the TURNTABLE (not the base on it) about 90 deg further; "
-                        f"angles so far {[round(y) for y in yaws]}, largest gap "
-                        f"{largest_angle_gap(yaws):.0f} deg")
-                answer = input(
-                    f"\n>>> Round {k}: the PUZZLE REMOVED, BOTH markers visible, the turntable "
-                    f"STOPPED; {hint}. Enter to measure, q to finish: ").strip().lower()
-                if answer == "q":
-                    break
+            hint = ("leave the turntable where it is for now" if not yaws else
+                    f"turn the TURNTABLE (not the base on it) about 90 deg further; "
+                    f"angles so far {[round(y) for y in yaws]}, largest gap "
+                    f"{largest_angle_gap(yaws):.0f} deg")
+            if not next_round(sim, k, max(args.rounds, OFFSET_MIN_ROUNDS), OFFSET_SIM_ANGLES,
+                              f"the PUZZLE REMOVED, BOTH markers visible, the turntable "
+                              f"STOPPED; {hint}."):
+                break
             row = base_round(robot, sim, calibration, args, log, k)
             rows.append(row)
             if len(row.get("marker_ids", [])) < 2:
@@ -1810,6 +2483,7 @@ def cmd_offset(args, log: Log) -> dict:
     return result
 
 
+# The subcommands: check name -> its function (args, log) -> summary dict.
 CHECKS = {"dims": cmd_dims, "calibrate": cmd_calibrate, "timing": cmd_timing,
           "turntable": cmd_turntable, "fov": cmd_fov, "waitpose": cmd_waitpose,
           "geometry": cmd_geometry, "base": cmd_base, "hoop": cmd_hoop,
@@ -1817,7 +2491,7 @@ CHECKS = {"dims": cmd_dims, "calibrate": cmd_calibrate, "timing": cmd_timing,
 
 
 def main() -> None:
-    """Parses the command line, runs the chosen check and writes its summary.json."""
+    """Parse the command line, run the chosen check and write its summary.json."""
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("check", choices=tuple(CHECKS))

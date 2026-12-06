@@ -1,30 +1,45 @@
-"""3D camera-to-robot calibration using the CRS93 tool hoop.
+"""The camera calibration: a 3D camera-to-robot projection fitted from images of the hoop.
 
-This module DOES NOT move the robot. It provides target positions for your robot
-controller, finds the center of the hoop in a camera frame, collects measurements,
-and estimates one 3x4 projective camera matrix.
+Used by every phase that maps between the image and the robot frame: phase 1
+(`perception.turntable_model`, base measurements at marker height), the phase-3 camera
+tracker, the simulator's exact calibration (`perception.turntable_model.simulated_calibration`)
+and the lab's calibration routine (`lab/lab_check.py calibrate`), which moves the
+robot. This module DOES NOT move the robot: it plans target positions, finds the
+hoop's centre in a camera frame, collects the 3D/2D measurements and fits the camera.
+The class keeps its historical name `Homography`, but the model is a full 3x4
+projection, not a 3x3 plane homography.
 
-The planned positions describe the HOOP CENTER. To generate executable target
-poses (homogeneous 4x4 matrices for CRS93 IK), choose ONE fixed TCP orientation
-using set_reference_pose() or configure_level_forward(). Every target pose then
-uses this same rotation, so the hoop does not tilt or turn while scanning.
+The planned positions describe the HOOP CENTRE. To generate executable target poses
+(homogeneous 4x4 matrices for CRS93 IK), choose ONE fixed TCP orientation with
+`Homography.set_reference_pose` or `Homography.configure_level_forward`. Every target
+pose then uses this same rotation, so the hoop does not tilt or turn while scanning.
 
 Coordinates:
-    robot x, y, z  ... meters in ONE fixed robot coordinate frame
-    camera u, v     ... pixels, origin at top-left
+    robot x, y, z: metres in ONE fixed robot coordinate frame.
+    camera u, v: pixels, origin at the top-left corner.
+
+Camera models:
+    The free 3x4 projective matrix (normalised DLT, 11 parameters, no lens
+    distortion, RANSAC over the training points) and a physical pinhole camera
+    (square pixels, no skew, principal point at the image centre, radial distortion
+    k1 when the points cover enough of the image), refined from the DLT with
+    cv2.calibrateCamera. `Homography.calculate` with model="auto" keeps the one with
+    the smaller held-out error.
 
 Important:
-    Measured 3D position must correspond to the physical center of the hoop,
-    NOT merely the TCP, unless these coincide. The detected ellipse center is
-    an approximation to the projection of the 3D circle center.
-    Two camera models: the free 3x4 projective matrix (DLT, 11 parameters, no
-    lens distortion) and a physical pinhole camera (square pixels, no skew,
-    principal point at the image centre, radial distortion k1 when the points
-    cover enough of the image), refined from the DLT with cv2.calibrateCamera.
-    calculate(model="auto") keeps the one with the smaller held-out error.
-    Robot base Z must be vertical if configure_level_forward() is used with its
-    defaults. Robot TCP/local tool axes are robot-setup dependent: verify
-    their directions before sending generated poses to IK / the robot.
+    The measured 3D position must be the physical centre of the hoop, NOT merely the
+    TCP, unless these coincide. The detected ellipse centre approximates the
+    projection of the 3D circle centre. The robot base Z must be vertical if
+    configure_level_forward() is used with its defaults. The TCP / tool axes depend
+    on the robot setup: verify their directions before sending generated poses to
+    IK or the robot.
+
+Usage:
+    From the repo root::
+
+        uv run final/perception/homography.py
+
+    prints the default calibration grid (the planned hoop centres); writes nothing.
 """
 
 from __future__ import annotations
@@ -46,7 +61,14 @@ def _rmse(errors: list[float]) -> float:
 
 @dataclass(frozen=True)
 class CircleDetection:
-    """One fitted hoop ellipse in full-image pixels and its detection score."""
+    """One fitted hoop ellipse in full-image pixels and its detection score.
+
+    Attributes:
+        center_px: Ellipse centre (u, v) [px].
+        axes_px: Full axis lengths [px] (as cv2.fitEllipse returns them).
+        angle_deg: Ellipse rotation [deg].
+        score: Detection score (higher is better).
+    """
 
     center_px: tuple[float, float]
     axes_px: tuple[float, float]
@@ -55,7 +77,25 @@ class CircleDetection:
 
 
 class Homography:
-    """3D projection calibration (despite the historical name, NOT a 3x3 homography)."""
+    """3D projection calibration (despite the historical name, NOT a 3x3 homography).
+
+    Attributes:
+        points_m: Planned hoop-centre points (N, 3) [m].
+        samples: Recorded measurements by point index: {"xyz_m": [x, y, z],
+            "pixel_uv": [u, v]}.
+        P: The fitted 3x4 projection matrix (unit norm), or None.
+        camera: The physical camera ({"K", "dist", "rvec", "tvec", "radial"}) when it
+            was chosen; it then takes precedence over P for the projections.
+        image_size: (width, height) [px], needed for the physical camera model.
+        table_z_m: Table height in the robot frame [m].
+        z_levels_m: The grid's planes in the robot frame [m].
+        train_ids: Sample indices used for fitting.
+        validation_ids: Held-out sample indices.
+        fit_info: Diagnostics of the last fit.
+        fixed_rotation: The fixed TCP orientation for target poses (3x3), or None.
+        target_poses: The TCP target poses (N, 4, 4), or None.
+        last_detection: The last hoop detection of `capture_circle`.
+    """
 
     def __init__(
         self,
@@ -70,10 +110,26 @@ class Homography:
         hoop_center_in_tcp_m: tuple[float, float, float] = (0.0, 0.0, 0.0),
         image_size: Optional[tuple[int, int]] = None,
     ) -> None:
-        """Set the detector limits and hoop offset, and plan the default calibration grid
-        (image_size: (width, height) [px], needed for the physical camera model)."""
-        # X/Y defaults are illustrative only; verify reachability and visibility
-        # before commanding any robot motion!
+        """Set the detector limits and the hoop offset, and plan the calibration grid.
+
+        The X/Y defaults are illustrative only; verify reachability and visibility
+        before commanding any robot motion.
+
+        Args:
+            x_range_m: The grid's X range in the robot frame [m].
+            y_range_m: The grid's Y range [m].
+            z_levels_m: The grid's planes as heights above the table [m].
+            table_z_m: Table height in the robot frame [m].
+            nx: Grid points along X.
+            ny: Grid points along Y.
+            max_circle_diameter_px: Largest accepted hoop ellipse diameter [px].
+            min_circle_diameter_px: Smallest accepted hoop ellipse diameter [px].
+            hoop_center_in_tcp_m: Offset TCP -> hoop centre in TCP coordinates [m].
+            image_size: (width, height) [px], needed for the physical camera model.
+
+        Raises:
+            ValueError: Invalid diameter limits or grid (see `generate_points`).
+        """
         self.max_circle_diameter_px = float(max_circle_diameter_px)
         self.min_circle_diameter_px = float(min_circle_diameter_px)
         if not (0 < self.min_circle_diameter_px < self.max_circle_diameter_px):
@@ -112,18 +168,30 @@ class Homography:
         *,
         reference_pose: Optional[np.ndarray] = None,
     ) -> np.ndarray:
-        """Make nx*ny targets on each Z plane. Units are meters.
+        """Plan nx * ny targets on each Z plane (a snake scan, plane by plane).
 
-        z_levels_m are HEIGHTS ABOVE TABLE; table_z_m is robot-frame table Z.
+        Never moves the robot. Regenerating the points intentionally resets the
+        collected measurements. If a fixed orientation is set, also prepares
+        `target_poses` (N, 4, 4). The planned targets are not IK / collision / safety
+        checked.
 
-        Returns shape (N,3), e.g. (36,3). Calls never move the robot.
-        Regenerating points intentionally resets collected measurements.
+        Args:
+            x_range_m: X range in the robot frame [m].
+            y_range_m: Y range [m].
+            z_levels_m: The planes as HEIGHTS ABOVE THE TABLE [m] (at least two,
+                distinct).
+            nx: Points along X (>= 2).
+            ny: Points along Y (>= 2).
+            table_z_m: Table height in the robot frame [m].
+            reference_pose: Optional known good 4x4 BASE->TCP pose whose rotation
+                places the hoop parallel to the table, facing the chosen fixed
+                direction; its translation is ignored.
 
-        reference_pose: optional known good 4x4 BASE->TCP pose whose rotation
-        places the hoop parallel to the table and facing in the chosen fixed
-        direction. Its translation is ignored (XYZ come from the grid).
-        If fixed orientation is set, also prepares self.target_poses (N,4,4).
-        Planned targets are not IK/collision/safety checked.
+        Returns:
+            The planned hoop-centre points (N, 3) [m], e.g. (36, 3) by default.
+
+        Raises:
+            ValueError: An invalid grid.
         """
         if reference_pose is not None:
             # Only the rotation of the demonstrated pose is copied.
@@ -160,8 +228,15 @@ class Homography:
         return self.points_m.copy()
 
     def set_points(self, points_m: np.ndarray) -> None:
-        """Replaces the planned hoop-centre points (N,3) [m, robot frame], e.g. placed by
-        where they land in the image; resets the measurements."""
+        """Replace the planned hoop-centre points; resets the measurements and target poses.
+
+        Args:
+            points_m: At least six points (N, 3) in the robot frame [m], e.g. placed by
+                where they land in the image.
+
+        Raises:
+            ValueError: Fewer than six points or a wrong shape.
+        """
         points_m = np.asarray(points_m, dtype=float)
         if points_m.ndim != 2 or points_m.shape[1] != 3 or len(points_m) < 6:
             raise ValueError("Expected at least six (x, y, z) points")
@@ -185,7 +260,11 @@ class Homography:
 
     @staticmethod
     def _check_vector(values, name: str) -> np.ndarray:
-        """Return a copy of values as a finite float 3-vector; raise ValueError otherwise."""
+        """Return a copy of @values as a finite float 3-vector (@name for the error message).
+
+        Raises:
+            ValueError: Not a finite 3-vector.
+        """
         vec = np.asarray(values, dtype=float)
         if vec.shape != (3,) or not np.all(np.isfinite(vec)):
             raise ValueError(f"{name} must be a finite 3-vector")
@@ -219,18 +298,30 @@ class Homography:
     def set_fixed_orientation(
         self, rotation: np.ndarray, *, source: str = "provided rotation"
     ) -> None:
-        """Lock one TCP-to-base rotation for all targets (never commands motion)."""
+        """Lock one TCP-to-base rotation for all targets (never commands motion).
+
+        Args:
+            rotation: The 3x3 rotation (proper, finite).
+            source: Where it came from, for the saved file.
+
+        Raises:
+            ValueError: Not a right-handed rotation matrix.
+        """
         self.fixed_rotation = self._check_rotation(rotation)
         self.orientation_source = str(source)
         self._update_target_poses()
 
     def set_reference_pose(self, reference_pose: np.ndarray) -> None:
-        """Use the orientation of a previously checked 'level, forward' pose.
+        """Use the orientation of a previously checked "level, forward" pose.
 
-        reference_pose must be 4x4 homogeneous BASE->TCP transform, e.g.
-        robot.fk(robot.get_q()) when the hoop is physically level with the
-        table and correctly facing the chosen forward direction. Position of
-        this pose is ignored; only its 3x3 rotation is reused.
+        Args:
+            reference_pose: A 4x4 homogeneous BASE->TCP transform, e.g.
+                robot.fk(robot.get_q()) when the hoop is physically level with the
+                table and facing the chosen forward direction. Only its 3x3 rotation
+                is used.
+
+        Raises:
+            ValueError: Not a finite homogeneous transform with a proper rotation.
         """
         T = np.asarray(reference_pose, dtype=float)
         if T.shape != (4, 4) or not np.all(np.isfinite(T)):
@@ -241,7 +332,19 @@ class Homography:
 
     @staticmethod
     def _orthonormal_axes(normal, forward, *, context: str) -> np.ndarray:
-        """Right-handed orthonormal frame: X forward in hoop plane, Z normal."""
+        """Build a right-handed orthonormal frame: X forward in the hoop plane, Z normal.
+
+        Args:
+            normal: The Z direction.
+            forward: The X direction (its component along @normal is removed).
+            context: Name for the error messages.
+
+        Returns:
+            The 3x3 matrix with the axes as columns.
+
+        Raises:
+            ValueError: A zero normal, or forward parallel to it.
+        """
         z = Homography._check_vector(normal, f"{context} normal")
         zn = np.linalg.norm(z)
         if zn < 1e-10:
@@ -263,14 +366,23 @@ class Homography:
         up_robot: tuple[float, float, float] = (0.0, 0.0, 1.0),
         forward_robot: tuple[float, float, float] = (1.0, 0.0, 0.0),
     ) -> np.ndarray:
-        """Compute one fixed TCP orientation with hoop plane horizontal.
+        """Compute and set one fixed TCP orientation with the hoop plane horizontal.
 
-        The hoop-plane normal (in TCP coordinates) is mapped to robot up,
-        and a direction IN the hoop plane (in TCP coords) is mapped to robot
-        forward, fixing the remaining yaw. Defaults ASSUME tool hoop-normal
-        is local +Z, its forward is local +X, robot +Z is up and +X forward.
-        These are NOT verified for a real CRS93 hoop! Check the physical axis
-        directions or prefer set_reference_pose() with a demonstrated pose.
+        The hoop-plane normal (in TCP coordinates) is mapped to robot up, and a
+        direction IN the hoop plane (in TCP coordinates) to robot forward, fixing the
+        remaining yaw. The defaults ASSUME the tool's hoop normal is local +Z, its
+        forward local +X, robot +Z up and +X forward. These are NOT verified for the
+        real CRS93 hoop: check the physical axis directions or prefer
+        `set_reference_pose` with a demonstrated pose.
+
+        Args:
+            hoop_normal_tool: The hoop's normal in TCP coordinates.
+            hoop_forward_tool: A direction in the hoop plane, TCP coordinates.
+            up_robot: Robot up.
+            forward_robot: Robot forward.
+
+        Returns:
+            The rotation TCP -> base (3x3).
         """
         tool_frame = self._orthonormal_axes(
             hoop_normal_tool, hoop_forward_tool, context="tool"
@@ -283,18 +395,28 @@ class Homography:
         return R.copy()
 
     def set_hoop_offset(self, hoop_center_in_tcp_m: tuple[float, float, float]) -> None:
-        """Offset TCP->physical hoop center in LOCAL TCP coordinates [meters]."""
+        """Set the offset TCP -> physical hoop centre in LOCAL TCP coordinates (a 3-vector [m])."""
         self.hoop_center_in_tcp_m = self._check_vector(
             hoop_center_in_tcp_m, "hoop_center_in_tcp_m"
         )
         self._update_target_poses()
 
     def generate_poses(self, *, reference_pose: Optional[np.ndarray] = None) -> np.ndarray:
-        """Return N homogeneous 4x4 target TCP poses with ONE orientation.
+        """Return the N homogeneous 4x4 target TCP poses, all with ONE orientation.
 
-        Intended for CRS93 robot.ik(pose). Does NOT check IK/limits/collisions
-        or move the robot. XYZ points are hoop centers; the TCP target is
-        shifted by the configured TCP->hoop offset.
+        Intended for CRS93 robot.ik(pose). Does NOT check IK / limits / collisions or
+        move the robot. The planned points are hoop centres; the TCP target is
+        shifted by the configured TCP -> hoop offset.
+
+        Args:
+            reference_pose: Optional pose to take the orientation from (see
+                `set_reference_pose`).
+
+        Returns:
+            The poses (N, 4, 4).
+
+        Raises:
+            RuntimeError: No fixed orientation is configured.
         """
         if reference_pose is not None:
             self.set_reference_pose(reference_pose)
@@ -313,7 +435,7 @@ class Homography:
 
     @property
     def points(self) -> np.ndarray:
-        """Planned tool-hoop CENTER positions, shape (N,3), in meters."""
+        """Copy of the planned hoop-centre positions (N, 3) [m]."""
         return self.points_m.copy()
 
     def capture_circle(
@@ -326,17 +448,29 @@ class Homography:
         expected_center: Optional[tuple[float, float]] = None,
         debug_path: Optional[Union[str, Path]] = None,
     ) -> tuple[float, float]:
-        """Acquire/detect hoop and return center (u,v) in ORIGINAL image pixels.
+        """Acquire an image, detect the hoop and return its centre in ORIGINAL image pixels.
 
-        frame: existing OpenCV image or path to image (preferred for testing).
-        camera: existing cv2.VideoCapture or callable returning an image.
-        camera_index: used only if frame and camera are None.
-        roi: optional (x,y,width,height) rectangle in full image.
-        expected_center: optional approximate pixel location to prefer a nearby ring.
-        debug_path: if supplied, write detection visualization to disk.
+        Fits ellipses to the Canny edge contours, scores them (coverage of the
+        circumference, fit, size, closeness to @expected_center, a concentric partner)
+        and takes the best. Never returns a guessed (0, 0) position. Sets
+        `last_detection`.
 
-        Raises RuntimeError if camera acquisition or circle detection fails.
-        Never returns a guessed (0,0) position.
+        Args:
+            frame: An OpenCV image or the path to one (preferred for testing).
+            camera: A cv2.VideoCapture or a callable returning an image.
+            camera_index: Camera to open, only if @frame and @camera are None.
+            roi: Optional (x, y, width, height) rectangle in the full image [px].
+            expected_center: Optional approximate centre (u, v) [px]; a nearby ring is
+                preferred.
+            debug_path: If given, the detection visualisation is written there.
+
+        Returns:
+            The centre (u, v) [px].
+
+        Raises:
+            RuntimeError: Camera acquisition or hoop detection failed.
+            FileNotFoundError: @frame is a path that cannot be read.
+            ValueError: An invalid image or ROI.
         """
         image = self._acquire_image(frame, camera, camera_index)
         gray = self._gray_uint8(image)
@@ -540,11 +674,20 @@ class Homography:
         *,
         replace: bool = False,
     ) -> None:
-        """Add the measurement for one planned point.
+        """Add the measurement of one planned point; invalidates the current fit.
 
-        Read actual_xyz_m from robot forward kinematics AFTER robot has stopped.
-        It must be the position of the physical hoop center (not TCP if offset).
-        If omitted, the nominal target XYZ is used as a LESS ACCURATE fallback.
+        Args:
+            point_index: Index of the planned point.
+            pixel_uv: The detected hoop centre (u, v) [px].
+            actual_xyz_m: The physical hoop centre from the robot's forward kinematics,
+                read AFTER the robot has stopped [m] (not the TCP if they differ). None
+                uses the planned point as a LESS ACCURATE fallback (with a warning).
+            replace: Allow overwriting an existing measurement.
+
+        Raises:
+            IndexError: An invalid point index.
+            ValueError: The point is already measured (without @replace), or the
+                values are not finite.
         """
         idx = int(point_index)
         if idx < 0 or idx >= len(self.points_m):
@@ -570,9 +713,17 @@ class Homography:
 
     @staticmethod
     def _normalize(points: np.ndarray, what: str):
-        """Hartley normalisation: centre the points, scale mean distance to sqrt(dim).
+        """Hartley normalisation: centre the points, scale their mean distance to sqrt(dim).
 
-        Returns the (dim+1)x(dim+1) transform and the normalised homogeneous points.
+        Args:
+            points: The points (N, dim).
+            what: Their name, for the error message.
+
+        Returns:
+            The (dim+1)x(dim+1) transform and the normalised homogeneous points.
+
+        Raises:
+            ValueError: All points coincide.
         """
         dim = points.shape[1]
         centroid = points.mean(axis=0)
@@ -588,7 +739,18 @@ class Homography:
 
     @classmethod
     def _fit_dlt(cls, xyz: np.ndarray, uv: np.ndarray) -> np.ndarray:
-        """Normalised direct linear transform: the 3x4 projection matrix (unit norm) from 3D/2D pairs."""
+        """Fit the 3x4 projection matrix (unit norm) to 3D/2D pairs by the normalised DLT.
+
+        Args:
+            xyz: Robot-frame points (N, 3) [m], N >= 6, not coplanar.
+            uv: Their pixels (N, 2) [px].
+
+        Returns:
+            The projection matrix.
+
+        Raises:
+            ValueError: Too few or coplanar points.
+        """
         if len(xyz) < 6:
             raise ValueError("At least six 3D/2D correspondences are needed")
         if np.linalg.matrix_rank(np.column_stack((xyz, np.ones(len(xyz))))) < 4:
@@ -628,14 +790,29 @@ class Homography:
         random_seed: int = 42,
         model: str = "auto",
     ) -> np.ndarray:
-        """Estimate 3x4 projection matrix from recorded 3D/2D pairs.
+        """Estimate the camera from the recorded 3D/2D pairs.
 
-        Default: 25% of measurements held out for INDEPENDENT validation,
-        approximately the same proportion at each calibrated height.
-        Robust RANSAC is applied to the remaining training points.
-        model: "dlt" (the free 3x4 matrix), "camera" (the physical camera refined from
-        it, see the module doc; needs image_size) or "auto" (the camera if it has the
-        smaller held-out error, else the DLT).
+        By default 25 % of the measurements are held out for INDEPENDENT validation,
+        about the same proportion at each calibrated height; robust RANSAC is applied
+        to the remaining training points.
+
+        Args:
+            validation_fraction: Fraction held out, in [0, 0.8).
+            ransac: Use RANSAC (needs at least 8 training points).
+            ransac_threshold_px: Inlier threshold [px].
+            ransac_iterations: RANSAC iterations.
+            random_seed: Seed of the hold-out choice and RANSAC.
+            model: "dlt" (the free 3x4 matrix), "camera" (the physical camera refined
+                from it, see the module doc; needs image_size) or "auto" (the camera
+                if its held-out error is not larger, else the DLT).
+
+        Returns:
+            A copy of the projection matrix P (of the chosen model, without distortion).
+
+        Raises:
+            ValueError: Invalid arguments or too few measurements; with
+                model="camera", a failed camera fit.
+            RuntimeError: RANSAC found too few consistent points.
         """
         if model not in ("dlt", "camera", "auto"):
             raise ValueError("model must be 'dlt', 'camera' or 'auto'")
@@ -679,9 +856,22 @@ class Homography:
 
     def _refine_camera(self, model: str, inlier_ids: list[int], train: list[int],
                        threshold_px: float) -> None:
-        """Fits the physical camera from the DLT (see the module doc) on the inliers, takes
-        back the training points it explains (within @threshold_px), refits; keeps it
-        (model "camera") or keeps it only if its held-out error is not larger ("auto")."""
+        """Fit the physical camera from the DLT and keep it or not.
+
+        Fits on the DLT's inliers, takes back the training points it explains (within
+        @threshold_px), refits; keeps it (model "camera") or keeps it only if its
+        held-out error is not larger than the DLT's ("auto"). Records the outcome in
+        fit_info["camera_model"].
+
+        Args:
+            model: "camera" or "auto".
+            inlier_ids: The DLT's inlier sample indices.
+            train: The training sample indices.
+            threshold_px: Inlier threshold [px].
+
+        Raises:
+            ValueError: With model "camera", no image_size or a failed fit.
+        """
         if self.image_size is None:
             if model == "camera":
                 raise ValueError("The camera model needs image_size")
@@ -721,14 +911,18 @@ class Homography:
         self.fit_info["camera_model"] = info
 
     def _fit_camera(self, ids: list[int]) -> dict:
-        """cv2.calibrateCamera on the samples @ids, started from the current DLT matrix."""
+        """Run cv2.calibrateCamera on the samples @ids, started from the current DLT matrix.
+
+        Returns:
+            The camera: {"K", "dist", "rvec", "tvec" (lists), "radial" (k1 fitted)}.
+        """
         xyz = np.asarray([self.samples[i]["xyz_m"] for i in ids], dtype=np.float64)
         uv = np.asarray([self.samples[i]["pixel_uv"] for i in ids], dtype=np.float64)
         w, h = self.image_size
         K0, R0, t0 = self._decompose(self._calibrated_P())
         f = 0.5 * (K0[0, 0] + K0[1, 1])
         K0 = np.array([[f, 0, (w - 1) / 2], [0, f, (h - 1) / 2], [0, 0, 1.0]])
-        # radial distortion only when the points span enough of the image to fix it
+        # Radial distortion only when the points span enough of the image to fix it.
         spread = np.ptp(uv, axis=0) / np.array([w, h])
         radial = bool(len(ids) >= 12 and spread.min() > 0.5)
         flags = (cv2.CALIB_USE_INTRINSIC_GUESS | cv2.CALIB_USE_EXTRINSIC_GUESS
@@ -746,7 +940,7 @@ class Homography:
 
     @staticmethod
     def _decompose(P: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """K (K[2,2] = 1), R (proper rotation) and t of a 3x4 projection matrix."""
+        """Decompose a 3x4 projection matrix into K (K[2,2] = 1), R (proper rotation) and t."""
         import scipy.linalg
         K, R = scipy.linalg.rq(P[:, :3])
         S = np.diag(np.sign(np.diag(K)))
@@ -758,14 +952,23 @@ class Homography:
 
     @staticmethod
     def _camera_P(camera: dict) -> np.ndarray:
-        """K [R | t] of the camera (without its distortion), unit norm."""
+        """Return K [R | t] of a camera dict (without its distortion), unit norm."""
         R, _ = cv2.Rodrigues(np.asarray(camera["rvec"], dtype=float))
         P = np.asarray(camera["K"]) @ np.column_stack((R, np.asarray(camera["tvec"], dtype=float)))
         return P / np.linalg.norm(P)
 
     def _holdout_ids(self, ids: list[int], validation_fraction: float,
                      rng: np.random.Generator) -> list[int]:
-        """Randomly pick about validation_fraction of the samples at each Z level for validation."""
+        """Randomly pick about @validation_fraction of the samples at each Z level for validation.
+
+        Args:
+            ids: The sample indices.
+            validation_fraction: Fraction to hold out (0: none).
+            rng: The random generator (its state advances).
+
+        Returns:
+            The held-out indices.
+        """
         validation: list[int] = []
         if validation_fraction:
             groups: dict[int, list[int]] = {}
@@ -781,7 +984,23 @@ class Homography:
 
     def _fit_ransac(self, xyz: np.ndarray, uv: np.ndarray, rng: np.random.Generator,
                     threshold_px: float, iterations: int) -> tuple[np.ndarray, np.ndarray]:
-        """RANSAC over 8-point DLT fits, then a refit on the inliers; returns (P, inlier mask)."""
+        """Fit by RANSAC over 8-point DLT fits, then refit on the inliers.
+
+        The best trial has the most inliers, ties broken by the smaller median error.
+
+        Args:
+            xyz: Robot-frame points (N, 3) [m].
+            uv: Their pixels (N, 2) [px].
+            rng: The random generator.
+            threshold_px: Inlier threshold [px].
+            iterations: Number of trials.
+
+        Returns:
+            (P, inlier mask (N,)).
+
+        Raises:
+            RuntimeError: Fewer than six consistent points.
+        """
         best = np.zeros(len(xyz), dtype=bool)
         best_median = float("inf")
         for _ in range(iterations):
@@ -814,7 +1033,22 @@ class Homography:
         return self.P
 
     def robot_to_pixel(self, x: float, y: float, z: float) -> tuple[float, float]:
-        """Project robot-frame 3D point to camera pixel coordinates."""
+        """Project a robot-frame 3D point to camera pixels.
+
+        Uses the physical camera (with its distortion) when it was chosen, else P.
+
+        Args:
+            x: X [m].
+            y: Y [m].
+            z: Z [m].
+
+        Returns:
+            (u, v) [px].
+
+        Raises:
+            RuntimeError: No calibration yet.
+            ValueError: The point projects to infinity.
+        """
         if self.camera is not None:
             c = self.camera
             uv, _ = cv2.projectPoints(np.array([[[x, y, z]]], dtype=float),
@@ -829,15 +1063,27 @@ class Homography:
         return float(uv_h[0] / uv_h[2]), float(uv_h[1] / uv_h[2])
 
     def pixel_to_robot(self, u: float, v: float, z: float) -> tuple[float, float]:
-        """Intersect the camera ray at pixel (u,v) with robot-plane Z=z.
+        """Intersect the camera ray through pixel (u, v) with the robot-frame plane Z = z.
 
-        Requires known Z! A single pixel alone cannot determine 3D position.
+        Needs a known Z: a single pixel alone cannot determine a 3D position.
+
+        Args:
+            u: Pixel x [px].
+            v: Pixel y [px].
+            z: Height of the plane in the robot frame [m].
+
+        Returns:
+            (x, y) [m].
+
+        Raises:
+            RuntimeError: No calibration yet.
+            ValueError: The ray is almost parallel to the plane.
         """
         if self.camera is not None:
             c = self.camera
             K, dist = np.asarray(c["K"], dtype=float), np.asarray(c["dist"], dtype=float)
-            # the distorted normalised point, undistorted by fixed-point iteration (the
-            # model has only k1: x_d = x (1 + k1 r^2))
+            # The distorted normalised point, undistorted by fixed-point iteration (the
+            # model has only k1: x_d = x (1 + k1 r^2)).
             d = np.linalg.solve(K, np.array([u, v, 1.0]))[:2]
             n = d.copy()
             for _ in range(100):
@@ -850,7 +1096,7 @@ class Homography:
             s_ = (z - centre[2]) / ray[2]
             return float(centre[0] + s_ * ray[0]), float(centre[1] + s_ * ray[1])
         p = self._calibrated_P()
-        M =np.array([
+        M = np.array([
             [u * p[2, 0] - p[0, 0], u * p[2, 1] - p[0, 1]],
             [v * p[2, 0] - p[1, 0], v * p[2, 1] - p[1, 1]],
         ], dtype=float)
@@ -864,15 +1110,25 @@ class Homography:
         return float(x), float(y)
 
     def pixel_to_robot_at_height(self, u: float, v: float, height_above_table_m: float) -> tuple[float, float]:
-        """Convenience conversion using a height ABOVE the calibrated table."""
+        """Return `pixel_to_robot` (x, y) [m] at a height ABOVE the table [m] instead of a robot Z."""
         return self.pixel_to_robot(u, v, self.table_z_m + height_above_table_m)
 
     def validate(self, use_training: bool = False) -> dict:
-        """Return pixel reprojection and XY reconstruction errors.
+        """Return the pixel reprojection and the XY reconstruction errors.
 
-        Default uses held-out points (not seen by calculate). If none exist,
-        falls back to training points and explicitly labels those errors as
-        non-independent. use_training=True forces training-set evaluation.
+        Uses the held-out points (not seen by `calculate`); without them, falls back
+        to the training points and labels those errors as not independent.
+
+        Args:
+            use_training: Force the evaluation on the training points.
+
+        Returns:
+            {"subset", "count", "pixel_rmse", "pixel_mean", "pixel_max" [px],
+            "xy_rmse_mm", "xy_mean_mm", "xy_max_mm" [mm], "per_point"}.
+
+        Raises:
+            RuntimeError: No calibration yet.
+            ValueError: No points to evaluate.
         """
         if self.P is None and self.camera is None:
             raise RuntimeError("Call calculate() before validate()")
@@ -916,7 +1172,7 @@ class Homography:
         return px_error, mm_error
 
     def save(self, path: Union[str, Path] = "homography_calibration.json") -> None:
-        """Save settings, planned points, recorded samples and fitted matrix."""
+        """Save the settings, the planned points, the samples and the fit to a JSON file at @path."""
         data = {
             "version": 3,
             "units": {"robot": "m", "camera": "px"},
@@ -953,7 +1209,17 @@ class Homography:
 
     @classmethod
     def load(cls, path: Union[str, Path] = "homography_calibration.json") -> "Homography":
-        """Restore class instance from JSON produced by save()."""
+        """Restore a calibration from a JSON file written by `save`.
+
+        Args:
+            path: The file.
+
+        Returns:
+            The calibration.
+
+        Raises:
+            ValueError: An unsupported file version.
+        """
         with Path(path).open("r", encoding="utf-8") as f:
             data = json.load(f)
         if data.get("version") not in (1, 2, 3):
@@ -984,7 +1250,8 @@ class Homography:
         return obj
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """Print the default calibration grid."""
     homography = Homography()
     print("Planned (not safety-checked!) 3D points in meters:")
     for i, xyz in enumerate(homography.points):
@@ -993,3 +1260,7 @@ if __name__ == "__main__":
     print("No robot motion is performed by this module.")
     print("Before planning full poses, set_reference_pose(T_base_tcp) "
           "or configure_level_forward() with verified tool axes.")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,9 +1,15 @@
-"""Showcase of the simulated camera: the robot holds the hoop in the camera view
-in a few poses, photographs it, then photographs the spinning turntable.
+"""Showcase of the simulated camera: the hoop photographed in a few poses, then the spinning turntable.
 
-Run from the repo root:
-    uv run final/simulation/demo_camera.py        # images -> final/results/demo/
-    uv run final/simulation/demo_camera.py --keep # keep the viewer open afterwards
+Part of the simulator. The robot holds the hoop in the camera view in a few poses
+(offsets from the lab's survey pose, lab/camera_survey.py), photographs it, then
+photographs the spinning turntable.
+
+Usage:
+    From the repo root::
+
+        uv run final/simulation/demo_camera.py         # images -> final/results/demo/camera_<time>/
+        uv run final/simulation/demo_camera.py --keep  # keep the viewer open afterwards
+        uv run final/simulation/demo_camera.py --out <folder> --port 8081
 
 Open http://localhost:8080 to watch; the viewer's "Camera" panel shows every
 image as it is taken. Saved: one PNG per photo (1920 x 1200, as grab_image
@@ -34,7 +40,7 @@ from common.placement import Placement  # noqa: E402
 from simulation.crs93_sim import CRS93Sim  # noqa: E402
 from simulation.viewer import SPIN_PERIOD  # noqa: E402
 
-D = np.deg2rad
+D = np.deg2rad  # shorthand for the pose offsets in degrees
 SPEED = 0.3  # relative joint speed of the moves
 MIN_CLEARANCE = 0.08  # m, poses and moves to the cell and the table
 IMAGE_MARGIN = 0.1  # fraction of the image kept free around the hoop centre
@@ -54,7 +60,7 @@ SPIN_GAP = 3.0  # s between them (~39 deg of turn at 28 s/rev)
 
 
 def checked_move(robot, checker: ArmChecker, q: np.ndarray) -> bool:
-    """Moves to @q if the pose and the straight joint-space move are clear.
+    """Move to ``q`` if the pose and the straight joint-space move are clear.
 
     Args:
         robot: The robot.
@@ -77,7 +83,13 @@ def checked_move(robot, checker: ArmChecker, q: np.ndarray) -> bool:
 
 
 def hoop_in_view(robot, checker: ArmChecker, q: np.ndarray) -> bool:
-    """Whether the hoop centre projects into the image (with IMAGE_MARGIN)."""
+    """Return whether the hoop centre at ``q`` [rad] projects into the image (with IMAGE_MARGIN).
+
+    Args:
+        robot: The simulated robot (its camera).
+        checker: Collision checker (the hoop centre's forward kinematics).
+        q: Configuration [rad].
+    """
     uv = robot.camera.project(checker.hoop_center(q))
     size = np.array(CAMERA_RESOLUTION, dtype=float)
     return bool(np.all(uv > IMAGE_MARGIN * size)
@@ -85,7 +97,7 @@ def hoop_in_view(robot, checker: ArmChecker, q: np.ndarray) -> bool:
 
 
 def contact_sheet(images: list[tuple[str, np.ndarray]], columns: int = 3) -> np.ndarray:
-    """Thumbnails of all photos with their names, in a grid.
+    """Build a grid of thumbnails of all photos with their names.
 
     Args:
         images: (name, BGR image) pairs.
@@ -107,7 +119,7 @@ def contact_sheet(images: list[tuple[str, np.ndarray]], columns: int = 3) -> np.
 
 
 def main() -> None:
-    """Runs the showcase: photos in the survey poses, of the spinning turntable."""
+    """Run the showcase: photos in the survey poses, then of the spinning turntable."""
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawTextHelpFormatter)
     parser.add_argument("--out", type=Path, default=paths.DEMO_OUTPUT,
@@ -130,7 +142,7 @@ def main() -> None:
     photos = []
 
     def photo(name: str) -> None:
-        """Grabs an image, saves it as the next numbered PNG, keeps it for the sheet."""
+        """Grab an image, save it as the next numbered PNG, keep it for the sheet."""
         image = robot.grab_image()
         path = out / f"{len(photos) + 1:02d}_{name}.png"
         cv2.imwrite(str(path), image)

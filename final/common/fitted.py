@@ -1,4 +1,4 @@
-"""Corrections fitted to the lab's checks, off unless asked for.
+"""Corrections fitted to the lab's checks, off unless asked for (shared by every phase).
 
 They are not measurements of a part but offsets that make the model agree with what
 the robot's own hoop measured against the task (lab/lab_check.py base, geometry,
@@ -21,17 +21,21 @@ from __future__ import annotations
 import os
 import sys
 
-ENV = "CRS97_FITTED"
-FLAG = "--fitted"
-TABLE_RAISE = 0.0094  # m
+ENV = "CRS97_FITTED"  # the environment variable that switches the corrections on
+FLAG = "--fitted"  # the command-line flag that sets ENV
+TABLE_RAISE = 0.0094  # m, the mean of the ten lab checks (see the module docstring)
 
 
 def enable_from_argv(argv: list[str] | None = None) -> None:
-    """Turns the fitted corrections on if FLAG is among the command-line arguments."""
+    """Turn the fitted corrections on if FLAG is among the command-line arguments.
+
+    Args:
+        argv: The arguments to look in; None means ``sys.argv``.
+    """
     if FLAG in (sys.argv if argv is None else argv):
         os.environ[ENV] = "1"
 
 
 def enabled() -> bool:
-    """Whether the fitted corrections are on."""
+    """Return whether the fitted corrections are on (ENV is ``"1"``)."""
     return os.environ.get(ENV) == "1"

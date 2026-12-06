@@ -1,4 +1,4 @@
-"""Task P3.3: executing a Plan on the robot (or the simulator) while the puzzle spins.
+"""Executing a Plan on the robot (or the simulator) while the puzzle spins (phase 3, task P3.3).
 
 Only the ctu_crs CRS93 interface is used (move_to_q, get_q, wait_for_motion_stop),
 so the same code runs on CRS93Sim and the real robot.
@@ -14,11 +14,12 @@ Sequence:
    ends (so the queue never runs dry and the newest estimate is used). Its
    arrival time is predicted with the timing model; the plan's configuration is
    corrected by the difference between the predicted and the planned turntable
-   angle at that arrival (execution.correction, fixed-point: the corrected
-   configuration changes the move's duration: iterated until the correction
-   settles, the arrival always timed for the configuration sent). Abort, i.e. stop sending, if the
-   estimate is too uncertain, a correction is not acceptable or the attempt runs
-   out of time; the robot then finishes the move it already has.
+   angle at that arrival (execution.correction). This is a fixed point: the
+   corrected configuration changes the move's duration, so it is iterated until
+   the correction settles, the arrival always timed for the configuration sent.
+   Abort, i.e. stop sending, if the estimate is too uncertain, a correction is
+   not acceptable or the attempt runs out of time; the robot then finishes the
+   move it already has.
 5. Done when the last step arrived; the hoop stays where the plan ends.
 
 Example:
@@ -35,22 +36,21 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from common.attempt import RUN_LIMIT
 from common.contracts import PhaseTracker, Plan, TurntableModel
+from common.runlog import wrap  # noqa: F401  (re-exported: executor.wrap)
 from execution.correction import correct_for_rotation
 from execution.timing import RobotTiming
 
 LEAD = 0.5  # s, at least this long from now to the start of the traversal
 GUARD = 0.15  # s, a command is sent this long before the previous move ends
 MAX_PHASE_SD = np.deg2rad(3.0)  # rad, abort above this uncertainty at arrival
-TIME_LIMIT = 120.0  # s, one attempt (assignment)
-FIXED_POINT_ITERATIONS = 8  # at most; until the correction changes by < FIXED_POINT_TOL
+TIME_LIMIT = RUN_LIMIT  # s, one attempt (assignment); used when no deadline is given
+FIXED_POINT_ITERATIONS = 8  # at most; until the correction's error is < FIXED_POINT_TOL
 FIXED_POINT_TOL = np.deg2rad(0.05)  # rad
-COMPUTE_BUDGET = 0.08  # s, time reserved for solving a step's correction before its send
-
-
-def wrap(angle: float) -> float:
-    """Wraps an angle to (-pi, pi]."""
-    return float(np.arctan2(np.sin(angle), np.cos(angle)))
+# s, time reserved for solving a step's correction before its send (the numerical IK
+# takes tens of ms).
+COMPUTE_BUDGET = 0.08
 
 
 @dataclass
@@ -80,9 +80,17 @@ class StepRecord:
 
 @dataclass
 class StepCommand:
-    """One step solved: the configuration to send, its correction, when to send it,
-    its arrival, the predicted angle there and its sd; ok False: no acceptable
-    correction (dtheta is then the one rejected)."""
+    """One step solved, ready to send.
+
+    Attributes:
+        q: Configuration to send [rad].
+        dtheta: Its correction [rad]; if not ok, the correction that was rejected.
+        t_cmd: When to send it [s].
+        t_arrival: Its predicted arrival [s].
+        theta_pred: The predicted turntable angle at the arrival [rad].
+        sd: The standard deviation of that prediction [rad].
+        ok: False if no acceptable correction was found.
+    """
 
     q: np.ndarray
     dtheta: float
@@ -113,12 +121,26 @@ class ExecutionResult:
 
 
 class Executor:
-    """Runs one Plan on a robot (see the module doc for the sequence)."""
+    """Runs one Plan on a robot (see the module doc for the sequence).
+
+    Attributes:
+        robot: The robot interface.
+        model: The turntable model (its axis and speed).
+        plan: The plan to run.
+        tracker: Source of the turntable's rotation.
+        timing: Timing model at plan.speed.
+        deadline: Time [s, clock] by which the attempt must be over, or None.
+        compute_budget: Time [s] reserved for solving a step before its send.
+        clock: Time source [s].
+        sleep: Sleep function [s].
+        log: Function for progress messages.
+        t_attempt: Start of the attempt [s] (reset by run()).
+    """
 
     def __init__(self, robot, model: TurntableModel, plan: Plan,
                  tracker: PhaseTracker, timing: RobotTiming, clock=time.monotonic,
                  sleep=time.sleep, log=print, deadline: float | None = None) -> None:
-        """Sets up the execution.
+        """Set up the execution.
 
         Args:
             robot: CRS93 or CRS93Sim, initialized, at the start of the plan's
@@ -142,7 +164,7 @@ class Executor:
         self.t_attempt = clock()
 
     def _sleep_until(self, t: float) -> None:
-        """Sleeps until time t (no sleep if it has passed)."""
+        """Sleep until time t [s] (no sleep if it has passed)."""
         dt = t - self.clock()
         if dt > 0:
             self.sleep(dt)
@@ -150,9 +172,14 @@ class Executor:
     def run(self) -> ExecutionResult:
         """Approach, wait for the phase, traverse.
 
+        Sets the robot's speed to plan.speed first.
+
         Returns:
             The result; on an infeasible plan it carries the plan's reason and
             the robot does not move.
+
+        Raises:
+            AssertionError: The timing model's speed differs from the plan's.
         """
         if not self.plan.feasible:
             self.log(f"Unreachable: {self.plan.reason}")
@@ -165,14 +192,14 @@ class Executor:
         return self.traverse(t_go)
 
     def approach(self) -> None:
-        """Moves along the plan's approach path to q_start and waits there."""
+        """Move along the plan's approach path to q_start and wait there."""
         for q in self.plan.approach:
             self.robot.move_to_q(q)
         self.robot.move_to_q(self.plan.q_start)
         self.robot.wait_for_motion_stop()
 
     def next_start_time(self, earliest: float) -> float:
-        """Next time at or after @earliest when the turntable is at theta_start.
+        """Return the next time at or after ``earliest`` when the turntable is at theta_start.
 
         Args:
             earliest: Earliest acceptable time [s].
@@ -187,7 +214,7 @@ class Executor:
         return earliest + ahead / abs(est.omega)
 
     def wait_for_phase(self) -> float:
-        """Waits until shortly before the traversal can start.
+        """Wait until shortly before the traversal can start (step 0's compute budget before it).
 
         Returns:
             The start time of the traversal [s] (re-estimated shortly before).
@@ -200,7 +227,7 @@ class Executor:
         return t_go
 
     def traverse(self, t_go: float) -> ExecutionResult:
-        """Sends the plan's steps just in time, corrected for the predicted rotation.
+        """Send the plan's steps just in time, corrected for the predicted rotation.
 
         Args:
             t_go: Start of the traversal (first command) [s].
@@ -224,10 +251,11 @@ class Executor:
             theta_planned = plan.theta_start + direction * self.model.omega * step.t_rel
             # Fixed point: the correction changes the configuration, which changes the
             # move's duration and so the arrival. Iterate until the correction settles;
-            # the arrival time is always that of the configuration actually sent (the
-            # old fixed 3 passes kept the arrival of the pass before: with growing
-            # corrections the executor then believed itself late and over-corrected,
-            # docs/PLANNER_EXPERIMENTS.md 9.6). The computing (numerical IK) takes
+            # the arrival time is always that of the configuration actually sent (a
+            # fixed number of passes that kept the arrival of the pass before made the
+            # executor believe itself late with growing corrections and over-correct;
+            # section 9.6 of the team's notes, Prokop/docs/PLANNER_EXPERIMENTS.md in
+            # the repository). The computing (numerical IK) takes
             # tens of ms, so the send time is fixed first, COMPUTE_BUDGET ahead, the
             # step is solved for it and sent exactly then (a re-solve with twice the
             # budget if the computing overran it).
@@ -252,9 +280,25 @@ class Executor:
 
     def _solve_step(self, k: int, step, dtheta: float, q_last, queue_end, t_go: float,
                     theta_planned: float, est) -> "StepCommand":
-        """One step's command: the send time fixed COMPUTE_BUDGET ahead, the correction
-        solved for it (_settle); solved again with twice the budget if the computing
-        overran it (dtheta: the previous step's correction)."""
+        """Solve one step's command.
+
+        The send time is fixed COMPUTE_BUDGET ahead and the correction solved for it
+        (_settle); solved again with twice the budget if the computing overran it (up
+        to a budget above 1 s).
+
+        Args:
+            k: Step number (step 0 is not sent before t_go).
+            step: The plan's step (PlanStep).
+            dtheta: The previous step's correction [rad] (the solver's start).
+            q_last: The configuration the move starts from [rad].
+            queue_end: The previous step's predicted arrival [s], or None for step 0.
+            t_go: Start of the traversal [s].
+            theta_planned: The planned turntable angle at the arrival [rad].
+            est: The tracker's estimate (PhaseEstimate).
+
+        Returns:
+            The step's command (ok False: no acceptable correction).
+        """
         timing = self.timing
         q, budget = step.q, self.compute_budget
         while True:
@@ -271,15 +315,26 @@ class Executor:
             budget *= 2.0
 
     def _settle(self, q_plan, q, dtheta, q_last, start, theta_planned, est):
-        """The correction for one step starting at @start (see traverse): the dtheta
-        whose corrected configuration, moved to from q_last, arrives when the predicted
-        angle is off the plan by exactly dtheta.
+        """Find the correction for one step whose move starts at ``start`` (see traverse).
 
+        The correction is the dtheta whose corrected configuration, moved to from
+        q_last, arrives when the predicted angle is off the plan by exactly dtheta.
         Solved as g(x) = f(x) - x = 0 with f(x) the predicted error at the arrival of
-        the configuration corrected by x; secant steps from @dtheta (the previous step's
-        correction). Plain repetition x <- f(x) does not do: a correction changes the
-        move's duration, and near-flat or falling f made it creep or swing between two
-        values (docs/PLANNER_EXPERIMENTS.md 9.6).
+        the configuration corrected by x; secant steps from ``dtheta`` (the previous
+        step's correction). Plain repetition x <- f(x) does not do: a correction
+        changes the move's duration, and near-flat or falling f made it creep or swing
+        between two values (section 9.6 of the team's notes,
+        Prokop/docs/PLANNER_EXPERIMENTS.md in the repository). The best of at most
+        FIXED_POINT_ITERATIONS evaluations (smallest |g|) is returned.
+
+        Args:
+            q_plan: The planned configuration [rad].
+            q: Unused here (the last solved configuration; kept for the caller).
+            dtheta: The start value of the correction [rad].
+            q_last: The configuration the move starts from [rad].
+            start: When the move starts [s].
+            theta_planned: The planned turntable angle at the arrival [rad].
+            est: The tracker's estimate (PhaseEstimate).
 
         Returns:
             (q, dtheta, t_arrival, theta_pred, sd, ok): the configuration to send, its
@@ -287,7 +342,7 @@ class Executor:
             acceptable correction was found (dtheta is then the one rejected).
         """
         def evaluate(x):
-            """The error g(x) and the step's values for correction x."""
+            """Return the error g(x) and the step's values for correction x [rad]."""
             qx, ok = correct_for_rotation(self.robot, q_plan, x, self.model.axis_xy)
             t = start + self.timing.move_duration(q_last, qx)
             theta, sd = est.predict(t)
@@ -297,7 +352,9 @@ class Executor:
         x = float(dtheta)
         for _ in range(FIXED_POINT_ITERATIONS):
             g, out = evaluate(x)
-            xs.append(x), gs.append(g), outs.append(out)
+            xs.append(x)
+            gs.append(g)
+            outs.append(out)
             if abs(g) < FIXED_POINT_TOL:
                 break
             if len(xs) == 1 or gs[-1] == gs[-2]:
@@ -309,7 +366,15 @@ class Executor:
         return qx, x, t, theta, sd, ok
 
     def _abort(self, result: ExecutionResult, reason: str) -> ExecutionResult:
-        """Stops sending; the robot finishes the move it already has."""
+        """Stop sending; the robot finishes the move it already has.
+
+        Args:
+            result: The result so far.
+            reason: Why the traversal stopped.
+
+        Returns:
+            The result with its reason and end time.
+        """
         self.log(f"Abort: {reason}")
         self.robot.wait_for_motion_stop()
         result.reason, result.t_end = reason, self.clock()

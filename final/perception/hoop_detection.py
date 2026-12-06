@@ -1,12 +1,20 @@
-"""Conservative detection of a complete, nearly face-on calibration hoop.
+"""Conservative detection of a complete, nearly face-on calibration hoop in a camera image.
 
-The centre is accepted only when there is one plausible closed ring in the
-camera image. The auto scan must NEVER silently select one of several objects.
+Used by the camera calibration in the lab (`lab/lab_check.py`, the automatic scan of
+hoop positions): the robot holds the hoop at known points, and this module finds its
+centre in the image. The centre is accepted only when there is exactly one plausible
+closed ring: the automatic scan must NEVER silently pick one of several objects.
+
+Detection: the light, nearly circular aperture of the hoop is found as a hole contour
+inside a dark region (global and local thresholding); Hough circles are the fallback.
+Every candidate must show the ring's contrast profile (light inside, dark annulus,
+light outside). Concentric candidates (the inner and outer rim) count as one hoop.
 No robot commands or hardware access in this module.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+
 import cv2
 import numpy as np
 
@@ -15,7 +23,15 @@ Circle = tuple[float, float, float]  # (u, v, radius) in pixels
 
 @dataclass(frozen=True)
 class HoopDetection:
-    """Result of detect_hoop_circle: the accepted centre (or None) and its diagnosis."""
+    """Result of `detect_hoop_circle`: the accepted centre (or None) and its diagnosis.
+
+    Attributes:
+        center: The hoop's centre (u, v) [px], or None when rejected.
+        radius_px: Its radius [px], or None.
+        method: "contour" or "hough", the stage that decided.
+        reason: Human-readable diagnosis.
+        candidates: All candidate circles (u, v, radius) [px] of that stage.
+    """
 
     center: tuple[float, float] | None
     radius_px: float | None
@@ -24,7 +40,7 @@ class HoopDetection:
     candidates: tuple[tuple[float, float, float], ...]
 
     def annotate(self, image: np.ndarray) -> np.ndarray:
-        """Return a BGR copy of the image with the candidates, centre and reason drawn."""
+        """Return a BGR copy of @image with the candidates, the centre and the reason drawn."""
         preview = _to_bgr(np.asarray(image).copy())
         for u, v, r in self.candidates:
             cv2.circle(preview, (round(u), round(v)), round(r), (0, 130, 255), 2)
@@ -60,11 +76,19 @@ def _to_gray(frame: np.ndarray) -> np.ndarray:
         return cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     if frame.ndim == 3 and frame.shape[2] == 4:
         return cv2.cvtColor(frame, cv2.COLOR_BGRA2GRAY)
-    raise ValueError('Nepodporovany obraz kamery')
+    raise ValueError('Unsupported camera image')
 
 
 def _cluster(candidates: list[Circle]) -> list[list[Circle]]:
-    """Concentric inner/outer rim detections represent ONE hoop, not two."""
+    """Group concentric circle detections; the inner and outer rim are ONE hoop, not two.
+
+    Args:
+        candidates: Circles (u, v, radius) [px].
+
+    Returns:
+        The groups. Circles are taken largest first; each joins the first group whose
+        median centre is within max(12 px, 9 % of the larger radius), else starts one.
+    """
     clusters: list[list[Circle]] = []
     for u, v, radius in sorted(candidates, key=lambda item: -item[2]):
         group = next((g for g in clusters if
@@ -163,10 +187,19 @@ def _luminance(gray: np.ndarray, u: float, v: float, x: float, y: float,
 
 
 def _ring_contrast_ok(gray: np.ndarray, u: float, v: float, r: float) -> bool:
-    """A true hoop has a light aperture, dark annulus, and light surroundings.
+    """Check the ring's contrast: light aperture, dark annulus, light surroundings.
 
-    Reject a single solid circular object (e.g. robot joint housing). Used
-    for Hough fallback, where edge geometry alone is too permissive.
+    Rejects a single solid circular object (e.g. a robot joint housing). Sampled along
+    48 rays; edge geometry alone (the Hough fallback) is too permissive.
+
+    Args:
+        gray: The grayscale image.
+        u: Centre x [px].
+        v: Centre y [px].
+        r: Radius [px].
+
+    Returns:
+        True if enough rays show the profile.
     """
     contrasts = []
     for theta in np.linspace(0, 2 * np.pi, 48, endpoint=False):
@@ -201,10 +234,19 @@ def _hough_candidates(gray: np.ndarray) -> list[Circle]:
 
 
 def detect_hoop_circle(frame: np.ndarray) -> HoopDetection:
-    """Find ring centre conservatively. Never guess between separate circles.
+    """Find the hoop's centre conservatively; never guess between separate circles.
 
-    Prioritises the nearly circular HOLE of the hoop; Hough is fallback only.
-    Includes diagnostic candidates for a saved annotated image when rejected.
+    Prioritises the nearly circular HOLE of the hoop; Hough is the fallback only.
+    The result includes the candidates, for an annotated diagnostic image.
+
+    Args:
+        frame: The camera image (grayscale, BGR or BGRA).
+
+    Returns:
+        The detection; its `center` is None unless exactly one hoop was found.
+
+    Raises:
+        ValueError: An unsupported image shape.
     """
     gray = np.asarray(_to_gray(np.asarray(frame)), dtype=np.uint8)
     gray = cv2.GaussianBlur(gray, (5, 5), 0)
@@ -215,16 +257,16 @@ def detect_hoop_circle(frame: np.ndarray) -> HoopDetection:
     if len(groups) == 1:
         center, r = _median_circle(groups[0])
         return HoopDetection(center, r, 'contour',
-                             f'jeden uzavreny kruhovy otvor, r={r:.0f}px', tuple(contours))
+                             f'one closed circular hole, r={r:.0f}px', tuple(contours))
     if len(groups) > 1:
         return HoopDetection(None, None, 'contour',
-                             f'{len(groups)} oddelenych kruhovych otvoru', tuple(contours))
+                             f'{len(groups)} separate circular holes', tuple(contours))
 
     hough = _hough_candidates(gray)
     groups = _cluster(hough)
     if len(groups) == 1:
         center, r = _median_circle(groups[0])
         return HoopDetection(center, r, 'hough',
-                             f'jeden kruhovy kandidat, r={r:.0f}px', tuple(hough))
-    why = 'zadny uzavreny kruh' if not groups else f'{len(groups)} ruznych kandidatu Hough'
+                             f'one circular candidate, r={r:.0f}px', tuple(hough))
+    why = 'no closed circle' if not groups else f'{len(groups)} different Hough candidates'
     return HoopDetection(None, None, 'hough', why, tuple(hough))

@@ -1,4 +1,10 @@
-"""Localize the ArUco base, using the turntable model when markers disappear."""
+"""Localise the ArUco base in one frame, predicting it with the turntable model when unseen.
+
+Used in phase 3 by the camera phase tracker (`perception.camera_phase_tracker`) and by
+the lab checks: a detection is mapped to robot XY and yaw like in phase 1
+(`perception.turntable_orbit.measure_base_pose`); without one, the newest detection
+is rotated about the turntable's axis to the frame's time.
+"""
 
 from __future__ import annotations
 
@@ -17,7 +23,12 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class TimedFrame:
-    """Camera pixels and their exposure time in monotonic seconds."""
+    """One camera image with its exposure time.
+
+    Attributes:
+        image: The camera image.
+        t_capture: Exposure time on `time.monotonic` [s].
+    """
 
     image: np.ndarray
     t_capture: float
@@ -25,10 +36,14 @@ class TimedFrame:
 
 @dataclass(frozen=True)
 class ArucoResult:
-    """Base XY (m) and yaw (rad) in robot coordinates at t_capture.
+    """The base's position and yaw in the robot frame at one time.
 
-    pose contains the observed image-space markers. It is None for a prediction.
-    t_last_valid is the capture time of the detection behind this result.
+    Attributes:
+        t_capture: The time of the result [s].
+        xy: The base's centre in robot XY [m].
+        yaw: The base's yaw [rad].
+        pose: The detected image-space markers; None for a prediction.
+        t_last_valid: Exposure time of the detection behind this result [s].
     """
 
     t_capture: float
@@ -39,12 +54,26 @@ class ArucoResult:
 
 
 class AdvancedArucoFinder:
-    """Measure the base from ArUco markers; predict it with the turntable model when unseen."""
+    """Measure the base from ArUco markers; predict it with the turntable model when unseen.
+
+    Attributes:
+        detector: The ArUco detector.
+        homography: The camera calibration.
+        turntable: The turntable model for predictions (None: no predictions).
+    """
 
     def __init__(self, detector: ArucoBlockDetector, homography: Homography,
                  turntable: TurntableModel | None = None, *,
                  last_measurement: BaseMeasurement | None = None) -> None:
-        """Store the detector, calibration, optional turntable model and a copy of the last measurement."""
+        """Store the detector, the calibration, the turntable model and the last measurement.
+
+        Args:
+            detector: The ArUco detector.
+            homography: The camera calibration.
+            turntable: The turntable model; None disables predictions.
+            last_measurement: A measurement to predict from before the first detection
+                (copied).
+        """
         self.detector = detector
         self.homography = homography
         self.turntable = turntable
@@ -54,10 +83,21 @@ class AdvancedArucoFinder:
         )
 
     def advAruco(self, frame: TimedFrame) -> ArucoResult | None:
-        """Measure the base or propagate the latest detection to this frame."""
+        """Measure the base in a frame, or propagate the latest detection to its time.
+
+        Args:
+            frame: The image with its exposure time.
+
+        Returns:
+            The measurement (with `pose`) or the prediction (`pose` None); None when the
+            markers are not seen and nothing can be predicted.
+
+        Raises:
+            ValueError: The frame's time is not finite.
+        """
         timestamp = frame.t_capture
         if not np.isfinite(timestamp):
-            raise ValueError("Čas snímku musí být konečný.")
+            raise ValueError("The frame's time must be finite.")
 
         pose = self.detector.detect(frame.image)
         if pose is not None:
@@ -65,7 +105,15 @@ class AdvancedArucoFinder:
         return self._predict(timestamp)
 
     def _measure(self, pose: BlockPose, timestamp: float) -> ArucoResult:
-        """Map a detected pose to robot XY/yaw and keep it if it is the newest one."""
+        """Map a detected pose to robot XY and yaw; keep it if it is the newest one.
+
+        Args:
+            pose: The detection.
+            timestamp: Its exposure time [s].
+
+        Returns:
+            The measured result.
+        """
         last = self._last_measurement
         marker_z = self.homography.table_z_m + MARKER_HEIGHT_ABOVE_TABLE_M
         sample = measure_base_pose(pose, timestamp, self.homography, marker_z)
@@ -74,7 +122,12 @@ class AdvancedArucoFinder:
         return ArucoResult(timestamp, sample.xy.copy(), sample.yaw, pose, timestamp)
 
     def _predict(self, timestamp: float) -> ArucoResult | None:
-        """Rotate the last measurement with the turntable to timestamp; None if impossible."""
+        """Rotate the last measurement with the turntable to @timestamp [s].
+
+        Returns:
+            The prediction, or None without a measurement or a model, or for a time
+            before the last measurement.
+        """
         last = self._last_measurement
         if last is None or self.turntable is None or timestamp < last.t_capture:
             return None

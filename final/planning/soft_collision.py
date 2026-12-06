@@ -1,7 +1,8 @@
 """The solver's own (soft) collision model: boxes and the table plane.
 
-The exact meshes (collision.py) are the simulator's ground truth; the
-algorithm uses this model instead. All bodies are boxes fitted once to the
+Phase 2 (planning): every collision check of the planners. The exact meshes
+(simulation/collision.py) are the simulator's ground truth; the algorithm uses this
+model instead. All bodies are boxes fitted once to the
 CAD (tools/fit_soft_boxes.py -> the soft URDFs models/soft/*_soft.urdf: the same
 links and joints as the exact models, box collision elements only), every box
 contains its piece of the body:
@@ -50,13 +51,14 @@ import numpy as np
 from common.cell import TABLE_Z
 from common.placement import HOOP_MOUNT
 from common.contracts import TurntableModel, _fixed_frames
+from common.paths import SOFT_MODELS as MODELS
 
-from common.paths import SOFT_MODELS as MODELS  # noqa: E402
 MARGIN = 0.010  # m, arm against the cell, table and task
 HOOP_PUZZLE_MARGIN = 0.003  # m, hoop against the puzzle
-# The hoop against the base and the puzzle's foot on it (user, 2026-11-27: the real end
-# poses came within a few mm of the base, the base may count as the puzzle; the lab
-# measured the base 2.4 mm higher than modelled, now in placement.BASE_FOAM).
+# The hoop against the base and the puzzle's foot on it (at the lab on 2026-11-27 the
+# real end poses came within a few mm of the base, and the base may count as the
+# puzzle; the lab measured the base 2.4 mm higher than modelled, now in
+# placement.BASE_FOAM).
 HOOP_BASE_MARGIN = 0.015  # m
 HOOP_BASE_OBSTACLES = ("puzzle_foot",)  # puzzle boxes on the base that get it too
 SELF_MARGIN = 0.0  # m, between arm parts (the boxes are already larger)
@@ -71,16 +73,20 @@ ARM_ORDER = ("base_link", "link1", "link2", "link3", "link4", "link5", "link6",
 # 24 000 random configurations within the joint limits minus 5.5 deg): the bare arm
 # never touches itself; the only self-contact is the hoop against the robot's base
 # (0.02 %). The puzzle, its base and the turntable can only be reached by the forearm
-# onward in the work area; the cell walls by no configuration (user). The table stays
-# for every moving link.
+# onward in the work area; the cell walls by no configuration. The table stays for
+# every moving link.
 RESTRICTED_NEAR_TASK = {ARM_ORDER.index(x) for x in ("link4", "link5", "link6",
                                                     "adapter", "hoop")}
-RESTRICTED_SELF = (("hoop", "base_link"), ("hoop", "link4"))  # the latter: near the task
-# with the hoop tilted back the soft boxes of the ring and the forearm touch
-# (experiments/validate_restricted_pairs.py: 4 of 4130 missed without it)
-# analytic_ring=True: the hoop's ring (models/meshes/hoop.stl, hoop_center frame: the ring
-# proper 29.9 .. 34.9 mm from the axis, z -6.6 .. 0; the handle joins at 64 .. 116 deg
-# and stays boxes) as a torus, the bar (10 mm square) as a round bar of its half-diagonal.
+# The self pairs checked with restricted=True. The latter is needed near the task: with
+# the hoop tilted back the soft boxes of the ring and the forearm touch (validated
+# against the exact meshes: 4 of 4130 poses missed without it; the team's notes, Prokop/docs/PLANNER_EXPERIMENTS.md
+# 9.11 in the repository).
+RESTRICTED_SELF = (("hoop", "base_link"), ("hoop", "link4"))
+# Only with the experiment switch analytic_ring=True (off by default, see
+# planning.backward.ANALYTIC_RING): the hoop's ring (models/meshes/hoop.stl,
+# hoop_center frame: the ring proper 29.9 .. 34.9 mm from the axis, z -6.6 .. 0; the
+# handle joins at 64 .. 116 deg and stays boxes) as a torus, the bar (10 mm square) as
+# a round bar of its half-diagonal.
 RING_R = 0.0324  # m, the centre circle's radius
 RING_CENTRE_Z = -0.0033  # m, along the ring's axis from hoop_center
 RING_TUBE = float(np.hypot(0.0025, 0.0033))  # m, contains the 5.0 x 6.6 mm cross-section
@@ -88,9 +94,12 @@ BAR_RADIUS = 0.005 * float(np.sqrt(2.0))  # m, contains the square bar
 BAR_STEP = 0.002  # m, the centreline sampled
 
 
-
 def _origin(element: ET.Element | None) -> np.ndarray:
-    """4 x 4 pose of a URDF <origin xyz rpy> (R = Rz(yaw) Ry(pitch) Rx(roll))."""
+    """Returns the 4 x 4 pose of a URDF <origin xyz rpy> (R = Rz(yaw) Ry(pitch) Rx(roll)).
+
+    Args:
+        element: The <origin> element, or None (identity).
+    """
     T = np.eye(4)
     if element is None:
         return T
@@ -104,7 +113,16 @@ def _origin(element: ET.Element | None) -> np.ndarray:
 
 
 def read_soft_urdf(name: str) -> tuple[dict[str, list[dict]], list[dict]]:
-    """Boxes by link (name, pose T in the link frame, half extents) and the joints."""
+    """Reads a soft URDF (models/soft/<name>.urdf): its boxes and joints.
+
+    Args:
+        name: The file's name without .urdf.
+
+    Returns:
+        The boxes by link ({"name", "T": pose in the link frame, "half": half
+        extents [m]}) and the joints ({"name", "type", "parent", "child",
+        "origin", "axis"}).
+    """
     root = ET.parse(MODELS / f"{name}.urdf").getroot()
     boxes = {}
     for link in root.iter("link"):
@@ -125,7 +143,7 @@ def read_soft_urdf(name: str) -> tuple[dict[str, list[dict]], list[dict]]:
 
 @functools.cache
 def _data() -> dict:
-    """The soft model: the robot chain, the arm boxes and the obstacles."""
+    """Loads the soft model once: the robot chain, the arm boxes and the obstacles."""
     robot, chain = read_soft_urdf("crs93_soft")
     hoop, _ = read_soft_urdf("hoop_soft")
     arm = [{"part": link, "link": link, "boxes": items} for link, items in robot.items() if items]
@@ -139,7 +157,7 @@ def _data() -> dict:
 
 
 def _rot(axis: np.ndarray, angle: float) -> np.ndarray:
-    """Rotation (4 x 4) about a unit axis."""
+    """Returns the rotation (4 x 4) about a unit axis by an angle [rad]."""
     x, y, z = axis
     c, s, C = np.cos(angle), np.sin(angle), 1 - np.cos(angle)
     T = np.eye(4)
@@ -150,7 +168,14 @@ def _rot(axis: np.ndarray, angle: float) -> np.ndarray:
 
 
 def link_frames(q: np.ndarray) -> dict[str, np.ndarray]:
-    """Frames of all robot links in the base frame (the URDF chain; q as ctu_crs)."""
+    """Computes the frames of all robot links in the base frame (the soft URDF's chain).
+
+    Args:
+        q: Configuration [rad] (as ctu_crs).
+
+    Returns:
+        The 4 x 4 frames by link name.
+    """
     frames = {"base_link": np.eye(4)}
     k = 0
     for j in _data()["chain"]:
@@ -163,9 +188,17 @@ def link_frames(q: np.ndarray) -> dict[str, np.ndarray]:
 
 
 def bar_centreline(step: float | None = None) -> np.ndarray:
-    """Points of the bar's centreline (puzzle frame) every `step` [m] (default BAR_STEP):
-    the wire from the open end (not the entry stretch in front of it) to the stem's foot
-    (the stem continues below the planner's end point down to the pad)."""
+    """Samples the bar's centreline (puzzle frame), for the closed-form ring check.
+
+    The wire from the open end (not the entry stretch in front of it) to the stem's
+    foot (the stem continues below the planner's end point down to the pad).
+
+    Args:
+        step: Spacing of the points [m] (default BAR_STEP).
+
+    Returns:
+        The points (n, 3) [m].
+    """
     from planning.wire import PAD_TOP_Z, segments
     step = BAR_STEP if step is None else step
     pts = []
@@ -180,7 +213,7 @@ def bar_centreline(step: float | None = None) -> np.ndarray:
 
 
 def _ring_frame_in_link(scene) -> tuple[str, np.ndarray]:
-    """The link the hoop moves with and hoop_center in that link's frame."""
+    """Finds the link the hoop moves with and hoop_center in that link's frame."""
     from ctu_crs import CRS93
     from common.hoop_pose import ring_in_flange
     k = int(np.flatnonzero(scene._arm_is_ring_node)[0])
@@ -192,7 +225,13 @@ def _ring_frame_in_link(scene) -> tuple[str, np.ndarray]:
 
 @dataclass
 class Boxes:
-    """A set of boxes: centres (n, 3), axes (n, 3, 3) as columns, half extents (n, 3)."""
+    """A set of boxes.
+
+    Attributes:
+        c: Centres (n, 3) [m].
+        R: Axes as columns (n, 3, 3).
+        h: Half extents (n, 3) [m].
+    """
 
     c: np.ndarray
     R: np.ndarray
@@ -200,7 +239,15 @@ class Boxes:
 
     @staticmethod
     def of(items: list[dict], T: np.ndarray | list[np.ndarray]) -> "Boxes":
-        """Boxes of json items posed by T (one pose for all, or one each)."""
+        """Poses boxes read from a soft URDF.
+
+        Args:
+            items: The boxes ({"T": pose in the link frame, "half"}).
+            T: The link's pose (one for all), or one pose per box.
+
+        Returns:
+            The posed boxes.
+        """
         Ts = [T] * len(items) if isinstance(T, np.ndarray) else T
         M = np.array([Ti @ np.array(b["T"]) for Ti, b in zip(Ts, items)])
         return Boxes(M[:, :3, 3], M[:, :3, :3], np.array([b["half"] for b in items]))
@@ -211,11 +258,19 @@ class Boxes:
 
 
 def box_gaps(A: Boxes, B: Boxes, ia: np.ndarray, ib: np.ndarray) -> np.ndarray:
-    """Separating-axis lower bounds of the distance of box pairs (A[ia], B[ib]) [m].
+    """Computes separating-axis lower bounds of the distance of box pairs (A[ia], B[ib]).
 
     <= 0 exactly when the boxes overlap; otherwise at most their distance. Compiled
     with Numba when available (box_gaps_numpy otherwise): the query was dominated by
-    NumPy's overhead on these small arrays (~10 pairs per call; 9.13).
+    NumPy's overhead on these small arrays (~10 pairs per call; the team's notes, Prokop/docs/PLANNER_EXPERIMENTS.md
+    9.13 in the repository).
+
+    Args:
+        A, B: The boxes.
+        ia, ib: The pairs' indices into A and B (P,).
+
+    Returns:
+        The gaps (P,) [m].
     """
     if _box_gaps_jit is None:
         return box_gaps_numpy(A, B, ia, ib)
@@ -225,13 +280,13 @@ def box_gaps(A: Boxes, B: Boxes, ia: np.ndarray, ib: np.ndarray) -> np.ndarray:
 
 
 def box_gaps_numpy(A: Boxes, B: Boxes, ia: np.ndarray, ib: np.ndarray) -> np.ndarray:
-    """box_gaps in NumPy (the reference; the fallback without Numba)."""
+    """Computes box_gaps in NumPy (the reference; the fallback without Numba)."""
     Ra, Rb = A.R[ia], B.R[ib]  # (P, 3, 3), axes as columns
     ha, hb = A.h[ia], B.h[ib]
     d = B.c[ib] - A.c[ia]  # (P, 3)
     at, bt = Ra.transpose(0, 2, 1), Rb.transpose(0, 2, 1)  # axes as rows
     # The 9 edge-pair axes, cross products written out: np.cross's axis handling cost
-    # ~20 % of a clearance query on these small arrays (~10 pairs per call; 9.13).
+    # ~20 % of a clearance query on these small arrays (~10 pairs per call; the notes' 9.13).
     a0, a1, a2 = at[:, :, None, 0], at[:, :, None, 1], at[:, :, None, 2]  # (P, 3, 1)
     b0, b1, b2 = bt[:, None, :, 0], bt[:, None, :, 1], bt[:, None, :, 2]  # (P, 1, 3)
     cross = np.stack((a1 * b2 - a2 * b1, a2 * b0 - a0 * b2, a0 * b1 - a1 * b0),
@@ -247,7 +302,7 @@ def box_gaps_numpy(A: Boxes, B: Boxes, ia: np.ndarray, ib: np.ndarray) -> np.nda
 
 
 def _make_box_gaps_jit():
-    """The separating-axis test compiled (Numba, cached on disk), or None."""
+    """Compiles the separating-axis test (Numba, cached on disk); None without Numba."""
     try:
         import numba
     except ImportError:
@@ -295,7 +350,7 @@ _box_gaps_jit = _make_box_gaps_jit()
 
 
 def lowest_z(A: Boxes) -> np.ndarray:
-    """Lowest point of every box [m] (exact)."""
+    """Returns the lowest point (z) of every box [m] (exact)."""
     return A.c[:, 2] - np.einsum("nk,nk->n", np.abs(A.R[:, 2, :]), A.h)
 
 
@@ -310,13 +365,15 @@ class SoftClearance:
         self_gap: Least gap between non-neighbouring arm parts, margin
             subtracted [m] (<= 0: they may touch).
         self_pair: Its pair.
+        part_gaps: Per ARM_ORDER part its least gap to the scene [m] (inf: not
+            checked), for the per-part step (moves.PER_PART_STEP).
     """
 
     distance: float
     pair: tuple[str, str]
     self_gap: float
     self_pair: tuple[str, str]
-    part_gaps: np.ndarray | None = None  # per ARM_ORDER part, its least gap to the scene
+    part_gaps: np.ndarray | None = None
 
     @property
     def free(self) -> bool:
@@ -325,7 +382,15 @@ class SoftClearance:
 
 
 def enclosing_box(T: np.ndarray, half: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """A box (pose, half extents) containing boxes given by poses (k, 4, 4), halves (k, 3)."""
+    """Fits a box around boxes (along the principal axes of their corners).
+
+    Args:
+        T: The boxes' poses (k, 4, 4).
+        half: Their half extents (k, 3) [m].
+
+    Returns:
+        The enclosing box's pose (4, 4) and half extents (3,) [m].
+    """
     signs = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)])
     corners = np.concatenate([Ti[:3, 3] + (signs * hi) @ Ti[:3, :3].T for Ti, hi in zip(T, half)])
     centre = corners.mean(axis=0)
@@ -340,19 +405,39 @@ def enclosing_box(T: np.ndarray, half: np.ndarray) -> tuple[np.ndarray, np.ndarr
 
 
 class _Tree:
-    """Boxes in a hierarchy: leaves first (the model's boxes), then enclosing nodes."""
+    """Boxes in a hierarchy: leaves first (the model's boxes), then enclosing nodes.
+
+    Attributes:
+        local: Each node's pose in its frame.
+        half: Its half extents [m].
+        frame: The index of the frame it moves with.
+        children: Its children (empty for a leaf).
+        name: Its name.
+        tag: The arm: its part index (ARM_ORDER); the obstacles: its group name.
+        internal: Whether it has children (after freeze()).
+        size: The length of its half-extent vector [m] (after freeze()).
+    """
 
     def __init__(self) -> None:
         """An empty box hierarchy."""
-        self.local: list[np.ndarray] = []  # pose in its frame
+        self.local: list[np.ndarray] = []
         self.half: list[np.ndarray] = []
-        self.frame: list[int] = []  # index of the frame it moves with
+        self.frame: list[int] = []
         self.children: list[list[int]] = []
         self.name: list[str] = []
-        self.tag: list = []  # arm: part index; obstacles: group name
+        self.tag: list = []
 
     def add(self, T, half, frame, name, tag, children=()) -> int:
-        """Adds a box (pose in its frame, half extents) and returns its index."""
+        """Adds a box and returns its index.
+
+        Args:
+            T: Its pose in its frame.
+            half: Its half extents [m].
+            frame: The index of the frame it moves with.
+            name: Its name.
+            tag: Its part index (arm) or group name (obstacles).
+            children: The nodes it encloses.
+        """
         self.local.append(np.asarray(T, float))
         self.half.append(np.asarray(half, float))
         self.frame.append(frame)
@@ -362,7 +447,12 @@ class _Tree:
         return len(self.name) - 1
 
     def group(self, nodes: list[int], name: str) -> int:
-        """Adds a node enclosing the given nodes (all in one frame); one node: itself."""
+        """Adds a node enclosing the given nodes (all in one frame) and returns its index.
+
+        Args:
+            nodes: The nodes to enclose (one node: it is returned itself).
+            name: The new node's name.
+        """
         if len(nodes) == 1:
             return nodes[0]
         T, half = enclosing_box(np.array([self.local[k] for k in nodes]),
@@ -378,14 +468,38 @@ class _Tree:
 
 
 class SoftScene:
-    """The soft model of the scene for one (perceived) turntable model."""
+    """The soft model of the scene for one (perceived) turntable model.
+
+    Attributes:
+        model: The turntable model the task is posed from.
+        table_z: Height of the table's top [m].
+        margin: Margin of the arm against the cell, the table and the task [m].
+        hoop_puzzle_margin: Margin of the hoop against the puzzle [m].
+        hoop_base_margin: Margin of the hoop against the base and the puzzle's foot [m].
+        self_margin: Margin between arm parts [m].
+        arm, obs: The box hierarchies of the arm and of the obstacles.
+        analytic_ring: Whether the ring against the bar is checked in closed form
+            (an experiment switch, off by default).
+        restricted: Whether only the pairs that can touch are checked.
+    """
 
     def __init__(self, model: TurntableModel, margin: float = MARGIN,
                  hoop_puzzle_margin: float = HOOP_PUZZLE_MARGIN,
                  hoop_base_margin: float = HOOP_BASE_MARGIN,
                  self_margin: float = SELF_MARGIN, restricted: bool = False,
                  analytic_ring: bool = False) -> None:
-        """Builds the soft model of the scene for a turntable model."""
+        """Builds the soft model of the scene for a turntable model.
+
+        Args:
+            model: The (perceived) turntable model.
+            margin: Margin of the arm against the cell, the table and the task [m].
+            hoop_puzzle_margin: Margin of the hoop against the puzzle [m].
+            hoop_base_margin: Margin of the hoop against the base and the foot [m].
+            self_margin: Margin between arm parts [m].
+            restricted: Check only the pairs that can touch (the planners use it).
+            analytic_ring: The ring against the bar in closed form (experiment
+                switch, see planning.backward.ANALYTIC_RING).
+        """
         data = _data()
         self.model = model
         self.table_z = data["table_z"]
@@ -398,8 +512,11 @@ class SoftScene:
         self._setup_pairs(data, restricted)
 
     def _build_arm(self, data: dict) -> None:
-        """The arm's box hierarchy: leaves, then per part its groups and its root; the
-        part of every box, and the self pairs (no joint neighbours, SELF_EXCLUDED)."""
+        """Builds the arm's box hierarchy: leaves, then per part its groups and its root.
+
+        Also the part of every box, and the self pairs (no joint neighbours, nor
+        SELF_EXCLUDED).
+        """
         arm = self.arm = _Tree()
         self._links = sorted({part["link"] for part in data["arm"]})
         leaves_of = {}
@@ -435,7 +552,7 @@ class SoftScene:
         self._self_roots = (self._arm_roots[ri[keep]], self._arm_roots[rj[keep]])
 
     def _build_obstacles(self, data: dict) -> None:
-        """The obstacles' box hierarchy: cell, base, puzzle (with its bend as a group)."""
+        """Builds the obstacles' box hierarchy: cell, base, puzzle (with its bend as a group)."""
         obs = self.obs = _Tree()
         self._groups = ("cell", "base", "puzzle")
         roots = [obs.add(b["T"], b["half"], 0, b["name"], "cell") for b in data["cell"]]
@@ -456,7 +573,7 @@ class SoftScene:
         self._obs_is_puzzle = (np.array(obs.tag) == "puzzle") & ~self._obs_is_base
 
     def _setup_analytic_ring(self, analytic_ring: bool) -> None:
-        """Which boxes are the ring and the bar (for the closed-form ring check)."""
+        """Marks which boxes are the ring and the bar (for the closed-form ring check)."""
         obs = self.obs
         # analytic_ring: the ring against the bar (the wire's square bar) computed in closed
         # form per centreline point (point - circle), not with the ring's and the bar's
@@ -472,8 +589,11 @@ class SoftScene:
             self._ring_link, self._ring_X = _ring_frame_in_link(self)
 
     def _setup_pairs(self, data: dict, restricted: bool) -> None:
-        """The turntable, and the box pairs to check: arm x obstacles, the turntable, the
-        arm against itself (restricted: only the pairs that can touch)."""
+        """Sets up the turntable and the box pairs to check.
+
+        Arm x obstacles, arm x turntable, the arm against itself (restricted: only
+        the pairs that can touch).
+        """
         obs = self.obs
         self._turntable = data["turntable"]
         self._T_top_inv = np.linalg.inv(_fixed_frames()["T_top"])
@@ -482,7 +602,7 @@ class SoftScene:
         self._env_roots = (ia.ravel(), ib.ravel())
         self._tt_roots = self._arm_roots
         self.restricted = restricted
-        if restricted:  # only the pairs that can touch (docs/PLANNER_EXPERIMENTS.md 9.11)
+        if restricted:  # only the pairs that can touch (PLANNER_EXPERIMENTS.md 9.11)
             near = np.array([self._arm_part[r] in RESTRICTED_NEAR_TASK for r in self._arm_roots])
             task = np.array([obs.tag[r] != "cell" for r in self._obs_roots])
             ia, ib = np.meshgrid(self._arm_roots[near], self._obs_roots[task], indexing="ij")
@@ -508,14 +628,14 @@ class SoftScene:
         self._theta = theta
 
     def arm_boxes(self, q: np.ndarray) -> Boxes:
-        """All arm nodes (leaves first) in configuration q."""
+        """Poses all arm nodes (leaves first) in configuration q [rad]."""
         frames = link_frames(np.asarray(q, dtype=float))
         F = np.array([frames[link] for link in self._links])
         M = F[self.arm.frame] @ self.arm.local
         return Boxes(M[:, :3, 3], M[:, :3, :3], self.arm.half)
 
     def obstacle_boxes(self, theta: float) -> Boxes:
-        """All obstacle nodes (leaves first) with the turntable at theta."""
+        """Poses all obstacle nodes (leaves first) with the turntable at theta [rad]."""
         self._pose_obstacles(theta)
         return self._obs_boxes
 
@@ -586,9 +706,15 @@ class SoftScene:
         return float(gaps[a, b]), (str(self.arm.name[leaves[a]]), names[b])
 
     def task_reach(self, theta: float) -> float:
-        """Largest distance of the turntable, base and puzzle boxes from the turntable axis [m].
+        """Measures the largest distance of the turntable, base and puzzle boxes from its axis.
 
         With the turntable at omega, no task point moves faster than omega times this.
+
+        Args:
+            theta: Turntable angle [rad].
+
+        Returns:
+            The distance [m].
         """
         self._pose_obstacles(theta)
         signs = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)])
@@ -603,12 +729,22 @@ class SoftScene:
         return reach
 
     def ring_bar_distance(self, q: np.ndarray, theta: float) -> float:
-        """A lower bound of the distance between the hoop's ring and the puzzle's bar [m]
-        (no margin): the ring as a torus (centre circle RING_R, tube RING_TUBE), the bar
-        as a round bar of radius BAR_RADIUS around its centreline, sampled every
-        BAR_STEP. Per sample the distance to the ring's centre circle is closed form
+        """Bounds the distance between the hoop's ring and the puzzle's bar from below (no margin).
+
+        The ring as a torus (centre circle RING_R, tube RING_TUBE), the bar as a round
+        bar of radius BAR_RADIUS around its centreline, sampled every BAR_STEP. Per
+        sample the distance to the ring's centre circle is closed form
         (sqrt((rho - R)^2 + z^2)); it is 1-Lipschitz along the centreline, so the true
-        minimum is at least the sampled one minus BAR_STEP / 2."""
+        minimum is at least the sampled one minus BAR_STEP / 2. Only with
+        analytic_ring.
+
+        Args:
+            q: Configuration [rad].
+            theta: Turntable angle [rad].
+
+        Returns:
+            The lower bound [m].
+        """
         W = link_frames(np.asarray(q, float))[self._ring_link] @ self._ring_X
         n = W[:3, 2]
         c = W[:3, 3] + RING_CENTRE_Z * n
@@ -621,9 +757,18 @@ class SoftScene:
         return float(to_circle.min() - BAR_STEP / 2 - BAR_RADIUS - RING_TUBE)
 
     def part_lever_arms(self, q: np.ndarray) -> np.ndarray:
-        """Per ARM_ORDER part and joint, the largest distance of the part's boxes from the
-        joint's axis point [m], (parts, 6): a joint change dq moves no point of part p
-        further than sum_k r[p, k] |dq_k| (0 for joints that do not move the part)."""
+        """Computes per ARM_ORDER part and joint the lever arm (as lever_arms, per part).
+
+        A joint change dq moves no point of part p further than sum_k r[p, k] |dq_k|
+        (r is 0 for joints that do not move the part).
+
+        Args:
+            q: Configuration [rad].
+
+        Returns:
+            r (parts, 6): the largest distance of the part's boxes from the joint's
+            axis point [m].
+        """
         q = np.asarray(q, dtype=float)
         frames = link_frames(q)
         leaves = self._arm_leaves
@@ -641,12 +786,18 @@ class SoftScene:
         return r
 
     def lever_arms(self, q: np.ndarray) -> np.ndarray:
-        """Per joint, the largest distance of any box it moves from its axis point [m], (6,).
+        """Computes per joint the largest distance of any box it moves from its axis point.
 
         A joint change dq_k moves no point of the arm further than r_k |dq_k|, so
         sum_k r_k |dq_k| bounds the motion of every arm point (for small changes;
         callers keep a slack). Uses the distance to the axis POINT, which is at
         least the distance to the axis line.
+
+        Args:
+            q: Configuration [rad].
+
+        Returns:
+            r (6,) [m].
         """
         q = np.asarray(q, dtype=float)
         frames = link_frames(q)
@@ -668,9 +819,17 @@ class SoftScene:
     @staticmethod
     def _descend(A: Boxes, ta: _Tree, B: Boxes, tb: _Tree, i: np.ndarray, j: np.ndarray,
                  margin, skip=None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Gaps (margin subtracted) of node pairs, refining those closer than REFINE.
+        """Computes the gaps (margin subtracted) of node pairs, refining those closer than REFINE.
 
-        skip(i, j): pairs to leave out (the ring against the bar with analytic_ring).
+        A pair is refined by splitting the larger internal node into its children.
+
+        Args:
+            A, B: The posed nodes of the two hierarchies.
+            ta, tb: The hierarchies.
+            i, j: The starting node pairs.
+            margin: margin(i, j): the margin of each pair [m].
+            skip: skip(i, j): pairs to leave out (the ring against the bar with
+                analytic_ring), or None.
 
         Returns:
             The final gaps and their node pairs (leaves, or nodes left unrefined).
@@ -697,7 +856,14 @@ class SoftScene:
         return np.concatenate(out_g), np.concatenate(out_i), np.concatenate(out_j)
 
     def _turntable_gaps(self, arm: Boxes) -> tuple[np.ndarray, np.ndarray]:
-        """Arm nodes vs the turntable (inside both its boxes: at least the larger gap)."""
+        """Computes the gaps of arm nodes to the turntable, refining those closer than REFINE.
+
+        The turntable lies in the intersection of its boxes, so its distance is at
+        least the larger of the gaps to them.
+
+        Returns:
+            The gaps [m] (margin subtracted) and their arm nodes.
+        """
         out_g, out_i = [], []
         i = self._tt_roots
         k = len(self._tt_boxes)
@@ -713,7 +879,15 @@ class SoftScene:
     # --- queries ---
 
     def clearance(self, q: np.ndarray, theta: float) -> SoftClearance:
-        """Distances of the arm in configuration q, turntable at theta (class doc)."""
+        """Measures the arm's clearances in configuration q with the turntable at theta.
+
+        Args:
+            q: Configuration [rad].
+            theta: Turntable angle [rad].
+
+        Returns:
+            The clearances (lower bounds, margins subtracted; see SoftClearance).
+        """
         arm = self.arm_boxes(q)
         self._pose_obstacles(theta)
         best, pair = np.inf, ("", "")
@@ -761,7 +935,15 @@ class SoftScene:
                              (str(self.arm.name[i[k]]), str(self.arm.name[j[k]])), part_gaps)
 
     def group_distances(self, q: np.ndarray, theta: float) -> dict[str, float]:
-        """Distances by obstacle group, all leaf pairs, NO margins: table, cell, task, self."""
+        """Measures distances by obstacle group over all leaf pairs, with NO margins.
+
+        Args:
+            q: Configuration [rad].
+            theta: Turntable angle [rad].
+
+        Returns:
+            Lower bounds [m] by group: "table", "cell", "task", "self".
+        """
         arm = self.arm_boxes(q)
         self._pose_obstacles(theta)
         tb = self._table_boxes

@@ -1,6 +1,7 @@
 """The simulated robot in its own process: a standalone environment.
 
-CRS93Sim (simulation.py) runs its scene, renderer, collision monitor and
+Part of the simulator; run_solver.py starts it unless ``--real`` is given.
+CRS93Sim (simulation.crs93_sim) runs its scene, renderer, collision monitor and
 viewer as threads. In the same process as the solver they compete with it for
 Python's interpreter lock and slow planning down many times over. Here the
 simulator runs in a separate process and the solver only gets what the real
@@ -10,7 +11,7 @@ station offers:
   (fk, ik, limits, q_home) are computed locally; the robot and camera commands
   (initialize, move_to_q, get_q, in_motion, wait_for_motion_stop, grab_image,
   speed and acceleration settings, homing, release) go to the simulator
-  process. A hard collision there raises simulation.CollisionError here.
+  process. A hard collision there raises simulation.crs93_sim.CollisionError here.
 * The scene setup (placement, turntable angle and spin) and the ground truth
   for evaluation (true turntable angle, recorded true arm motion) are NOT on
   the robot: they belong to the test script, through the SimProcess itself.
@@ -25,18 +26,29 @@ Example:
             robot.initialize(home=False)
             robot.move_to_q(q)
             image = robot.grab_image()
+
+Usage:
+    A smoke test (a small move and an image), from the repo root::
+
+        uv run final/simulation/sim_process.py     # viewer on http://localhost:8080
 """
 
 from __future__ import annotations
 
+import argparse
 import multiprocessing
+import sys
 import threading
 import time
 import traceback
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 from ctu_crs import CRS93
+
+if __package__ in (None, ""):  # run as a file: final/ on the import path (its packages)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 # Robot and camera commands forwarded to the simulator (everything else of the
 # CRS93 interface, e.g. fk, ik, in_limits, set_speed_relative, runs locally).
@@ -84,12 +96,12 @@ class _RemoteError:
 
 
 def _sim_time(robot, t: float) -> float:
-    """Converts time.monotonic() @t to the simulator's clock."""
+    """Convert time.monotonic() ``t`` [s] to the simulator's clock [s]."""
     return (t - robot._t_start) * robot._time_scale
 
 
 def _record(robot, truth: _Truth) -> None:
-    """Records the true arm configuration every RECORD_DT until truth.running is False."""
+    """Record the true arm configuration every RECORD_DT until truth.running is False."""
     while truth.running:
         t = time.monotonic()
         truth.track.append((t, robot._q_at(_sim_time(robot, t))))
@@ -99,14 +111,14 @@ def _record(robot, truth: _Truth) -> None:
 
 
 def _set_turntable(viewer, angle: float, omega: float) -> None:
-    """Turntable at @angle [rad] now, spinning at @omega [rad/s] from now on."""
+    """Set the turntable at ``angle`` [rad] now, spinning at ``omega`` [rad/s] from now on."""
     with viewer._spin_lock:
         viewer._t_ref, viewer._angle_ref, viewer._omega = viewer.clock(), angle, omega
     viewer._notify_change()
 
 
 def _truth_grabs(robot, grab_sent: list[float], since: float) -> list[tuple]:
-    """grab_image timings since @since in time.monotonic(), with the reply's send time."""
+    """Return the grab_image timings since ``since`` [s] in time.monotonic(), with the reply's send time."""
     mono = [tuple(robot._t_start + x / robot._time_scale for x in g)
             for g in list(robot.grab_log)]
     return [g + (sent,) for g, sent in zip(mono, grab_sent[-len(mono):])
@@ -114,7 +126,7 @@ def _truth_grabs(robot, grab_sent: list[float], since: float) -> list[tuple]:
 
 
 def _scene_request(robot, truth: _Truth, name: str, args: tuple):
-    """Answers a scene setup or ground truth request (see SimProcess).
+    """Answer a scene setup or ground truth request (see SimProcess).
 
     Raises:
         ValueError: For an unknown request.
@@ -137,7 +149,7 @@ def _scene_request(robot, truth: _Truth, name: str, args: tuple):
 
 
 def _remote_error(error: Exception) -> tuple:
-    """Packs @error for the caller: the fields of _RemoteError, as a tuple."""
+    """Pack ``error`` for the caller: the fields of _RemoteError, as a tuple."""
     record = None
     if type(error).__name__ == "CollisionError":
         record = (error.time, error.hits, error.q_stop, error.q_start)
@@ -145,7 +157,13 @@ def _remote_error(error: Exception) -> tuple:
 
 
 def _serve(conn, port: int, sim_kwargs: dict) -> None:
-    """The simulator process: runs CRS93Sim and answers requests until "stop"."""
+    """Run the simulator process: CRS93Sim, answering requests until "stop".
+
+    Args:
+        conn: This process's end of the pipe.
+        port: The viewer's port.
+        sim_kwargs: Keyword arguments for CRS93Sim.
+    """
     from simulation.crs93_sim import CRS93Sim
     robot = CRS93Sim(port=port, keep_alive=False, **sim_kwargs)
     truth = _Truth()
@@ -176,12 +194,18 @@ class _Link:
     """Request/response over a pipe (one caller at a time)."""
 
     def __init__(self, conn) -> None:
-        """Wraps the pipe end @conn."""
+        """Wrap the pipe end ``conn``."""
         self._conn = conn
         self._lock = threading.Lock()
 
     def call(self, kind: str, name: str, *args, **kwargs):
-        """Sends a request and returns its result; re-raises the simulator's errors.
+        """Send a request and return its result; re-raise the simulator's errors.
+
+        Args:
+            kind: "robot", "scene" or "stop".
+            name: The command or request name.
+            *args: Its positional arguments.
+            **kwargs: Its keyword arguments.
 
         Raises:
             CollisionError: The simulated robot collided.
@@ -205,15 +229,19 @@ class RemoteCRS93(CRS93):
     """ctu_crs.CRS93 whose robot and camera commands go to the simulator process."""
 
     def __init__(self, link: _Link, attributes: dict) -> None:
-        """Local CRS93 (tty_dev=None) forwarding COMMANDS over @link; @attributes
-        are the simulator's values of ATTRIBUTES."""
+        """Create a local CRS93 (tty_dev=None) forwarding COMMANDS over the link.
+
+        Args:
+            link: The link to the simulator process.
+            attributes: The simulator's values of ATTRIBUTES.
+        """
         super().__init__(tty_dev=None)  # local kinematics, limits and settings
         self._link = link
         for name, value in attributes.items():
             setattr(self, name, value)
 
     def __getattribute__(self, name: str):
-        """Returns a forwarding function for COMMANDS, else the local attribute."""
+        """Return a forwarding function for COMMANDS, else the local attribute."""
         if name in COMMANDS:
             link = object.__getattribute__(self, "_link")
             return lambda *args, **kwargs: link.call("robot", name, *args, **kwargs)
@@ -221,10 +249,20 @@ class RemoteCRS93(CRS93):
 
 
 class SimProcess:
-    """Starts CRS93Sim in its own process; `robot` is the station interface to it."""
+    """Starts CRS93Sim in its own process; `robot` is the station interface to it.
+
+    Attributes:
+        port: The viewer's port.
+        robot: The RemoteCRS93, used like ctu_crs.CRS93.
+    """
 
     def __init__(self, port: int = 8080, **sim_kwargs) -> None:
-        """Starts the simulator (keyword arguments go to CRS93Sim, e.g. time_scale)."""
+        """Start the simulator and wait until it is ready.
+
+        Args:
+            port: The viewer's port.
+            **sim_kwargs: Keyword arguments for CRS93Sim (e.g. time_scale).
+        """
         context = multiprocessing.get_context("spawn")
         here, there = context.Pipe()
         self._process = context.Process(target=_serve, args=(there, port, sim_kwargs),
@@ -239,36 +277,44 @@ class SimProcess:
     # --- scene setup (for test scripts, not part of the robot interface) ---
 
     def set_placement(self, placement) -> None:
-        """Places the turntable and the base (placement.Placement)."""
+        """Place the turntable and the base (a common.placement.Placement)."""
         self._link.call("scene", "set_placement", placement)
 
     def set_turntable(self, angle: float, omega: float = 0.0) -> None:
-        """Turntable at @angle [rad] now, turning at @omega [rad/s] (0: standing still)."""
+        """Set the turntable at ``angle`` [rad] now, turning at ``omega`` [rad/s] (0: standing still)."""
         self._link.call("scene", "set_turntable", float(angle), float(omega))
 
     def set_spin(self, omega: float) -> None:
-        """Turntable turning at @omega [rad/s] from now on, from its current angle."""
+        """Turn the turntable at ``omega`` [rad/s] from now on, from its current angle."""
         self._link.call("scene", "set_spin", float(omega))
 
     # --- ground truth (for evaluating a run, not for the solver) ---
 
     def truth_angle(self, t: float) -> float:
-        """True turntable angle [rad] at time @t [s, time.monotonic()]."""
+        """Return the true turntable angle [rad] at time ``t`` [s, time.monotonic()]."""
         return self._link.call("scene", "truth_angle", float(t))
 
     def truth_grabs(self, since: float = 0.0) -> list[tuple[float, ...]]:
-        """grab_image timings since @since [s, time.monotonic()]: (image time, collision
-        check done, rendered, planned return, real return, reply sent) per call."""
+        """Return the grab_image timings since ``since`` [s, time.monotonic()].
+
+        Returns:
+            Per call: (image time, collision check done, rendered, planned return, real
+            return, reply sent) [s, time.monotonic()].
+        """
         return self._link.call("scene", "truth_grabs", float(since))
 
     def truth_track(self, since: float = 0.0) -> list[tuple[float, np.ndarray]]:
-        """True arm configurations recorded since @since [s, time.monotonic()]."""
+        """Return the true arm configurations recorded since ``since`` [s, time.monotonic()].
+
+        Returns:
+            (time [s], q [rad]) pairs, every RECORD_DT.
+        """
         return self._link.call("scene", "truth_track", float(since))
 
     # --- lifetime ---
 
     def stop(self) -> None:
-        """Stops the simulator and its viewer."""
+        """Stop the simulator and its viewer."""
         if self._process.is_alive():
             try:
                 self._link.call("stop", "")
@@ -277,16 +323,18 @@ class SimProcess:
             self._process.join(timeout=10)
 
     def __enter__(self) -> "SimProcess":
-        """Returns the running simulator."""
+        """Return the running simulator."""
         return self
 
     def __exit__(self, *exc) -> None:
-        """Stops the simulator."""
+        """Stop the simulator."""
         self.stop()
 
 
 def _demo() -> None:
-    """Smoke test: move a little, grab an image (uv run python final/simulation/sim_process.py)."""
+    """Run the smoke test: move a little, grab an image (see the module's Usage)."""
+    argparse.ArgumentParser(description=__doc__,
+                            formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     with SimProcess() as sim:
         robot = sim.robot
         robot.initialize(home=False)

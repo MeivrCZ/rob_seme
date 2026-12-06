@@ -1,8 +1,9 @@
-"""Collision checking with the exact meshes of the scene (the environment's
-"hard" collisions: bodies touching as they would on the real station).
+"""Collision checking with the exact meshes of the scene (the simulator's "hard" collisions).
+
+Part of the simulator: bodies touching as they would on the real station.
 
 * ArmChecker: clearance of the CRS93 arm (with the adapter and the hoop) to the
-  static work cell, the table and the cage, camera rail and camera of cell.py.
+  static work cell, the table and the cage, camera rail and camera of common.cell.
   Used by the tools to check poses before moving the real robot.
 * SceneCollider: everything that can touch in the simulated scene: the arm with
   itself, with the cell and the table, and with the turntable, base and puzzle
@@ -19,8 +20,9 @@ Example:
         collider = SceneCollider(task)
         hits, d = collider.check(q, placement, turntable_angle)
 
-These are the exact meshes, for the environment. A trajectory planner works with
-its own simplified ("soft") collision model built from perceived poses.
+These are the exact meshes, for the environment. The planner works with its own
+simplified ("soft") collision model built from perceived poses
+(planning.soft_collision).
 """
 
 from __future__ import annotations
@@ -41,7 +43,7 @@ TABLE_PATCH = (0.12, 0.12, 0.004)  # m, table patch drawn at a contact
 
 
 def arm_parts() -> tuple[object, list[tuple[str, str, trimesh.Trimesh, np.ndarray]]]:
-    """Collision meshes of the robot (with the adapter) and the hoop.
+    """Load the collision meshes of the robot (with the adapter) and the hoop.
 
     Returns:
         The robot URDF and its parts (link to move with, part name, mesh in the
@@ -64,7 +66,7 @@ def arm_parts() -> tuple[object, list[tuple[str, str, trimesh.Trimesh, np.ndarra
 
 
 def _arm_manager(parts: list) -> trimesh.collision.CollisionManager:
-    """A collision manager with every arm part of @parts (from arm_parts)."""
+    """Build a collision manager with every arm part of ``parts`` (from arm_parts)."""
     arm = trimesh.collision.CollisionManager()
     for _, name, mesh, _ in parts:
         arm.add_object(name, mesh)
@@ -72,13 +74,19 @@ def _arm_manager(parts: list) -> trimesh.collision.CollisionManager:
 
 
 def _part_pose(urdf, link: str, offset: np.ndarray) -> np.ndarray:
-    """Pose of an arm part: its link's pose in the robot base frame @ offset."""
+    """Return the pose of an arm part: its link's pose in the robot base frame @ offset."""
     return urdf.get_transform(link, urdf.base_link) @ offset
 
 
 def _place_arm(urdf, parts: list, arm: trimesh.collision.CollisionManager,
                q: np.ndarray) -> dict[str, np.ndarray]:
-    """Moves the arm parts in @arm to configuration @q [rad].
+    """Move the arm parts in ``arm`` to configuration ``q`` [rad].
+
+    Args:
+        urdf: The robot model (posed here).
+        parts: The arm parts (from arm_parts).
+        arm: The collision manager of the parts.
+        q: Joint configuration [rad].
 
     Returns:
         The pose of each part, by part name.
@@ -93,14 +101,14 @@ def _place_arm(urdf, parts: list, arm: trimesh.collision.CollisionManager,
 
 
 def _self_pairs(arm: trimesh.collision.CollisionManager) -> list[tuple[str, str]]:
-    """Colliding pairs of arm parts as placed in @arm, EXCLUDED_PAIRS left out."""
+    """Return the colliding pairs of arm parts as placed in ``arm``, EXCLUDED_PAIRS left out."""
     _, pairs = arm.in_collision_internal(return_names=True)
     return sorted(tuple(sorted(p)) for p in pairs
                   if frozenset(p) not in EXCLUDED_PAIRS)
 
 
 def _task_meshes(task: TaskScene) -> dict[str, tuple[str, trimesh.Trimesh]]:
-    """Collision meshes of the task objects in their group frames.
+    """Return the collision meshes of the task objects in their group frames.
 
     Returns:
         (group, mesh) by body name: the group name ("turntable", "base",
@@ -122,7 +130,7 @@ class ArmChecker:
     """
 
     def __init__(self) -> None:
-        """Loads the robot, hoop and cell meshes."""
+        """Load the robot, hoop and cell meshes."""
         self.urdf, self._parts = arm_parts()
         hoop = load_urdf(MODELS / "hoop.urdf")
         self._hoop_center = hoop.get_transform("hoop_center", hoop.base_link)
@@ -132,11 +140,11 @@ class ArmChecker:
             self._cell.add_object(name, mesh)
 
     def _place(self, q: np.ndarray) -> None:
-        """Moves the arm meshes to configuration @q [rad]."""
+        """Move the arm meshes to configuration ``q`` [rad]."""
         _place_arm(self.urdf, self._parts, self._arm, q)
 
     def clearance(self, q: np.ndarray) -> tuple[float, str]:
-        """Clearance of the arm in one configuration.
+        """Return the clearance of the arm in one configuration.
 
         The robot's base link, which stands in a cut-out of the table, is not
         checked against the table.
@@ -160,7 +168,7 @@ class ArmChecker:
         return max(0.0, float(d)), what
 
     def hoop_center(self, q: np.ndarray) -> np.ndarray:
-        """Position of the ring centre of the hoop.
+        """Return the position of the ring centre of the hoop.
 
         Args:
             q: Joint configuration [rad].
@@ -175,7 +183,7 @@ class ArmChecker:
 
     def path_clearance(self, q0: np.ndarray, q1: np.ndarray,
                        step: float = PATH_STEP) -> tuple[float, str]:
-        """Clearance along the joint-space line from @q0 to @q1.
+        """Return the clearance along the joint-space line from ``q0`` to ``q1``.
 
         That is the path of a single coordinated move.
 
@@ -203,11 +211,13 @@ class SceneCollider:
     table or each other (they stand on it, by construction).
 
     Attributes:
-        bodies: Mesh of every body in its own frame, by name (for drawing).
+        urdf: The robot model, left in the last checked configuration.
+        bodies: Mesh of every static body in its own frame and its pose, by name
+            (for drawing).
     """
 
     def __init__(self, task: TaskScene) -> None:
-        """Loads the meshes.
+        """Load the meshes.
 
         Args:
             task: The task models (turntable, base, puzzle; their frames).
@@ -237,7 +247,7 @@ class SceneCollider:
 
     def task_poses(self, placement: Placement,
                    turntable_angle: float) -> dict[str, np.ndarray]:
-        """Poses of the task object groups.
+        """Return the poses of the task object groups.
 
         Args:
             placement: Turntable and base placement.
@@ -254,7 +264,7 @@ class SceneCollider:
 
     def _place(self, q: np.ndarray, placement: Placement,
                turntable_angle: float) -> None:
-        """Moves all bodies to the given state; remembers their poses."""
+        """Move all bodies to the given state and remember their poses."""
         self._poses.update(_place_arm(self.urdf, self._parts, self._arm, q))
         groups = self.task_poses(placement, turntable_angle)
         for name, (group, _) in self._task_meshes.items():
@@ -262,7 +272,7 @@ class SceneCollider:
             self._poses[name] = groups[group]
 
     def body(self, name: str) -> tuple[trimesh.Trimesh, np.ndarray]:
-        """A body's mesh (own frame) and its pose in the last checked state.
+        """Return a body's mesh (own frame) and its pose in the last checked state.
 
         Args:
             name: Body name as reported by check().
@@ -282,7 +292,7 @@ class SceneCollider:
         return self._task_meshes[name][1], self._poses[name]
 
     def self_hits(self, q: np.ndarray) -> list[tuple[str, str]]:
-        """Colliding pairs of arm parts (EXCLUDED_PAIRS left out).
+        """Return the colliding pairs of arm parts (EXCLUDED_PAIRS left out).
 
         Args:
             q: Joint configuration [rad].
@@ -295,7 +305,7 @@ class SceneCollider:
 
     def place(self, q: np.ndarray, placement: Placement,
               turntable_angle: float) -> None:
-        """Puts the scene into a state for the queries below.
+        """Put the scene into a state for the placed_* queries.
 
         Args:
             q: Joint configuration [rad].
@@ -305,11 +315,11 @@ class SceneCollider:
         self._place(q, placement, turntable_angle)
 
     def placed_self_hits(self) -> list[tuple[str, str]]:
-        """Colliding pairs of arm parts in the placed state (see self_hits)."""
+        """Return the colliding pairs of arm parts in the placed state (see self_hits)."""
         return _self_pairs(self._arm)
 
     def placed_table(self) -> tuple[list[tuple[str, str]], float]:
-        """Arm parts touching the table in the placed state.
+        """Return the arm parts touching the table in the placed state.
 
         Returns:
             The colliding pairs (part, "table") and the clearance to the table [m].
@@ -325,7 +335,7 @@ class SceneCollider:
         return hits, float(max(clearance, 0.0))
 
     def placed_group(self, group: str) -> tuple[list[tuple[str, str]], float]:
-        """Arm parts touching a group of obstacles in the placed state.
+        """Return the arm parts touching a group of obstacles in the placed state.
 
         Args:
             group: "cell" (cage, rail, camera) or "task" (turntable, base,
@@ -343,7 +353,7 @@ class SceneCollider:
 
     def check(self, q: np.ndarray, placement: Placement, turntable_angle: float,
               self_collision: bool = True) -> tuple[list[tuple[str, str]], float]:
-        """Collisions of the arm in one state of the scene.
+        """Return the collisions of the arm in one state of the scene.
 
         Args:
             q: Joint configuration [rad].

@@ -1,6 +1,6 @@
 """Moves timed as the robot runs them and checked continuously against the soft model.
 
-Every move is checked along its way: q(t) from the timing model; after each sample the
+Phase 2 (planning): the collision check every planner uses for its moves. Every move is checked along its way: q(t) from the timing model; after each sample the
 next one is placed so that no point of the arm can have moved further than the
 clearance found (the joints' lever arms times their largest speed in the move profile,
 plus the task's own motion if the turntable spins), so nothing can pass between two
@@ -25,38 +25,74 @@ from planning.wire import SEGMENT_NAMES
 SLACK = 1.15  # safety factor on the motion bound (the lever arms change during a step)
 MAX_JOINT_STEP = np.deg2rad(5.0)  # rad, largest joint change between two samples
 MIN_ALLOW = 0.0005  # m, a clearance below this counts as too close (steps would vanish)
-PER_PART_STEP = False  # each part's gap at its own speed (see _step): sound, but no gain (the hoop is the closest and the fastest part; 9.11)
+# Experiment switch, off by default: bound each arm part's step by its own gap at its own
+# speed (see _step). Sound, but no gain: the hoop is both the closest and the fastest
+# part (the team's notes, Prokop/docs/PLANNER_EXPERIMENTS.md 9.11 in the repository).
+PER_PART_STEP = False
 
 
 @dataclass
 class MoveCheck:
-    """The check of the move into one checkpoint."""
+    """The check of the move into one checkpoint.
 
-    index: int  # the checkpoint the move ends at
-    segment: str  # the wire segment it follows
+    Attributes:
+        index: The checkpoint the move ends at.
+        segment: Name of the wire segment it follows (wire.SEGMENT_NAMES).
+        samples: Configurations checked along the move.
+        clearance: Least soft clearance along the move, margins subtracted [m].
+        hits: The pair that came too close, at the first such sample (empty: free).
+        t_hit: Time of that sample [s], or None.
+    """
+
+    index: int
+    segment: str
     samples: int
-    clearance: float  # m, least soft clearance along the move (margins subtracted)
-    hits: list[tuple[str, str]]  # the pair that came too close, at the first such sample
-    t_hit: float | None  # s, time of that sample
+    clearance: float
+    hits: list[tuple[str, str]]
+    t_hit: float | None
 
 
 @dataclass
 class TraversalResult:
-    """The plan and its checks at one granularity tier."""
+    """A planner's result: the plan and its checks (at one granularity tier).
+
+    The planners and phase 2 attach further attributes later: end_waits and
+    bisect_stats (planning.backward), quality, theta_end, approach, approach_how,
+    candidates and queue (planning.spinning), predicted_end and queue_groups
+    (planning.plan_attempt).
+
+    Attributes:
+        tier: Granularity tier of the checkpoints (wire.wire_points).
+        checkpoints: Number of checkpoints.
+        feasible: Whether IK was found for every checkpoint.
+        reason: Why the plan failed, or a note.
+        face: Leading side of the hoop (common.hoop_pose.FACES).
+        passes: Timing passes run (planning.static_planner).
+        ruled_out: Transitions ruled out because their move collides.
+        banned: Candidates ruled out because they collide at their checkpoint.
+        entry: Where the path starts before the open end [m].
+        selections: Selections run (in the last pass).
+        qs: Waypoint configurations (N, 6) [rad].
+        orientations: Per checkpoint the ring's roll, tilt, tilt direction (N, 3) [rad].
+        arrivals: Arrival at each waypoint [s after the first command; waypoint 0 at 0].
+        moves: The check of every move.
+        seconds: Planning time [s, wall clock].
+        plan: The plan for the executor (contracts.Plan).
+    """
 
     tier: int
     checkpoints: int
-    feasible: bool  # IK found for every checkpoint
+    feasible: bool
     reason: str = ""
-    face: int = -1  # leading side of the hoop (FACES)
+    face: int = -1
     passes: int = 0
-    ruled_out: int = 0  # transitions ruled out because their move collides
-    banned: int = 0  # candidates ruled out because they collide at their checkpoint
-    entry: float = 0.0  # m, where the path starts before the open end
-    selections: int = 0  # selections run (in the last pass)
-    qs: np.ndarray | None = None  # (N, 6)
-    orientations: np.ndarray | None = None  # (N, 3): roll, tilt, tilt direction [rad]
-    arrivals: np.ndarray | None = None  # s after the first command, checkpoint 0 at 0
+    ruled_out: int = 0
+    banned: int = 0
+    entry: float = 0.0
+    selections: int = 0
+    qs: np.ndarray | None = None
+    orientations: np.ndarray | None = None
+    arrivals: np.ndarray | None = None
     moves: list[MoveCheck] = field(default_factory=list)
     seconds: float = 0.0
     plan: Plan | None = None
@@ -68,12 +104,21 @@ class TraversalResult:
 
     @property
     def min_clearance(self) -> float:
-        """The least clearance of all moves [m]."""
+        """The least clearance of all moves [m] (inf without moves)."""
         return min((m.clearance for m in self.moves), default=np.inf)
 
 
 def q_at(moves, q0: np.ndarray, t: float) -> np.ndarray:
-    """Configuration at time t of a schedule's moves (at rest before / between)."""
+    """Returns the configuration at a time of a schedule's moves.
+
+    Args:
+        moves: The timing model's moves, in order (each with t0 and q_at(t)).
+        q0: Configuration before the first move [rad].
+        t: Time [s], on the schedule's clock.
+
+    Returns:
+        The configuration [rad] (at rest before and between the moves).
+    """
     q = q0
     for move in moves:
         if t < move.t0:
@@ -84,12 +129,25 @@ def q_at(moves, q0: np.ndarray, t: float) -> np.ndarray:
 
 def _step(t: float, end: float, allow, levers: np.ndarray, moves, rates,
           task_speed) -> float:
-    """Longest time step from t in which nothing moves further than allow [s].
+    """Finds the longest time step from t in which nothing moves further than allow.
 
     allow / levers / task_speed: one bound (a float, levers (6,)), or one per part
     (allows (P,), levers (P, 6), task speeds (P,)): each part may close in only by its
     own gap, at its own speed (the per-part bound: a far, fast part does not shorten
-    the step of a near, slow one)."""
+    the step of a near, slow one).
+
+    Args:
+        t: Current time [s].
+        end: End of the move [s]; the step never goes past it.
+        allow: Distance that may be closed [m].
+        levers: Lever arms per joint [m] (SoftScene.lever_arms / part_lever_arms).
+        moves: The schedule's moves.
+        rates: Largest joint speeds of each move (6,) [rad/s].
+        task_speed: Fastest speed of a task point [m/s] (0 if static).
+
+    Returns:
+        The step [s], at least 1e-5.
+    """
     dt = end - t
     allow = np.atleast_1d(np.asarray(allow, float))
     levers = np.atleast_2d(levers)
@@ -187,13 +245,30 @@ WAIT_MARGIN = 0.015  # m
 
 
 def waits_free(scene: SoftScene, q: np.ndarray, theta: float) -> bool:
-    """Whether the robot can hold q while the task turns: free now, and the hoop
-    WAIT_MARGIN clear of the volume the puzzle sweeps (the rest: the scene's margins)."""
+    """Checks whether the robot can hold q while the task turns (a waiting pose).
+
+    Args:
+        scene: The soft model of the scene.
+        q: Configuration [rad].
+        theta: Turntable angle now [rad].
+
+    Returns:
+        Whether q is free now and the hoop is WAIT_MARGIN clear of the volume the
+        puzzle sweeps (the other bodies: the scene's margins).
+    """
     return (scene.clearance(q, theta).free
             and scene.swept_clearance(q, hoop_puzzle_margin=WAIT_MARGIN)[0] > 0)
 
 
 def wait_gap(scene: SoftScene, q: np.ndarray) -> tuple[float, tuple[str, str]]:
-    """A waiting pose's room: the least swept clearance with the hoop's margin 0 (the
-    other bodies keep the scene's margins) [m] and the pair (for the log)."""
+    """Measures a waiting pose's room against the volume the task sweeps (for the log).
+
+    Args:
+        scene: The soft model of the scene.
+        q: Configuration [rad].
+
+    Returns:
+        The least swept clearance [m] with the hoop's margin 0 (the other bodies
+        keep the scene's margins), and its pair.
+    """
     return scene.swept_clearance(q, hoop_puzzle_margin=0.0)

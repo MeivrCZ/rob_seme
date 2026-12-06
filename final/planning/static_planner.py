@@ -1,6 +1,8 @@
 """The traversal of a puzzle at rest (turntable stopped): RRT moves between checkpoints.
 
-Checkpoints: the segment ends and `bend_points` on the bend. A checkpoint fixes only the
+Phase 2 (planning): planning.spinning uses it when the perceived turntable does not
+turn (omega = 0). Its passes can follow a turning puzzle too, but the spinning puzzle
+is planned by planning.backward. Checkpoints: the segment ends and `bend_points` on the bend. A checkpoint fixes only the
 ring centre: the orientation is free on a grid (common.hoop_pose.orientation_grid) for
 one leading side of the hoop. The selection (planning.selection) picks one configuration
 per checkpoint; between consecutive ones a joint-space RRT (planning.rrt) finds the
@@ -31,17 +33,32 @@ from planning.selection import Selector
 from planning.soft_collision import SoftScene
 from planning.wire import ENTRIES, end_pose_ok, wire_path
 
-PASS_LOG = None  # set to print a line per timing pass and link (diagnostics)
+# Diagnostic hook, off by default: set to a callable (e.g. print) to get a line per
+# timing pass and per RRT link.
+PASS_LOG = None
 MAX_SELECTIONS = 3000  # selections per pass (each rules out what it found colliding)
 MAX_PASSES = 12  # fixed-point passes (arrival times <-> moving targets)
-ARRIVAL_TOL = 1e-3  # s
+ARRIVAL_TOL = 1e-3  # s, the passes stop when no arrival time changes more
 WARM_RADIUS = np.deg2rad(25.0)  # rad, warm start: largest joint change from the last pass
 
 
 def choose_entry(kin, scene: SoftScene, model: TurntableModel, theta: float,
                  orientations: np.ndarray, faces: tuple[int, ...],
                  entries: tuple[float, ...] = ENTRIES) -> float | None:
-    """The smallest entry distance where some configuration can wait (waits_free)."""
+    """Finds the smallest entry distance where some configuration can wait (waits_free).
+
+    Args:
+        kin: The robot's kinematics.
+        scene: The soft model of the scene.
+        model: The perceived turntable model.
+        theta: Turntable angle at the start [rad].
+        orientations: The ring orientations tried (common.hoop_pose.orientation_grid).
+        faces: Leading sides of the hoop tried.
+        entries: Entry distances tried, in order [m].
+
+    Returns:
+        The entry distance [m], or None if no configuration can wait at any.
+    """
     for entry in entries:
         checkpoint = model.checkpoint_T(wire_path(0, entry), 0, theta)
         for face in faces:
@@ -53,7 +70,11 @@ def choose_entry(kin, scene: SoftScene, model: TurntableModel, theta: float,
 
 def _checkpoint_candidates(kin, model: TurntableModel, path: PuzzlePath, i: int, theta: float,
                            orientations: np.ndarray, face: int) -> tuple[np.ndarray, np.ndarray]:
-    """IK candidates at checkpoint i (at the end: only those meeting the success height)."""
+    """Finds the IK candidates at checkpoint i (at the end: only those meeting end_pose_ok).
+
+    Returns:
+        The configurations (M, 6) [rad] and their orientations (M, 3) [rad].
+    """
     qs, os_ = candidates(kin, model.checkpoint_T(path, i, theta), orientations, face)
     if i == len(path.frames) - 1:
         to_puzzle = np.linalg.inv(model.puzzle_T(theta))
@@ -66,7 +87,27 @@ def plan_rrt(kin, timing, model: TurntableModel, theta_start: float, bend_points
              scene: SoftScene | None = None, orientations: np.ndarray | None = None,
              faces: tuple[int, ...] = FACES, q_start: np.ndarray | None = None,
              entries: tuple[float, ...] = ENTRIES, seed: int = 0) -> TraversalResult:
-    """Plans the traversal with RRT moves between checkpoints (see above); best face."""
+    """Plans the traversal with RRT moves between checkpoints (see the module docstring).
+
+    Every leading face is planned; the collision-free one with the shortest
+    traversal wins.
+
+    Args:
+        kin: The robot's kinematics (ctu_crs.CRS93).
+        timing: The robot's timing model.
+        model: The perceived turntable model.
+        theta_start: Turntable angle at the start [rad].
+        bend_points: Checkpoints on the bend (its two ends included).
+        scene: The soft model of the scene (default: SoftScene(model)).
+        orientations: Ring orientations tried (default orientation_grid()).
+        faces: Leading sides of the hoop tried.
+        q_start: The configuration before checkpoint 0 [rad] (default q_home).
+        entries: Entry distances tried [m].
+        seed: Seed of the RRT's random numbers (the same for every face).
+
+    Returns:
+        The best result; if no face is feasible, the first with every face's reason.
+    """
     from planning import rrt as rrt_mod
     t_start = time.monotonic()
     scene = scene or SoftScene(model)
@@ -100,7 +141,21 @@ class RrtFace:
 
     Pass 1 plans with the puzzle frozen at the start angle (all arrival times are
     still 0, the targets are computed for it); from pass 2 on, the links are checked
-    with the turntable turning (the targets follow the arrivals)."""
+    with the turntable turning (the targets follow the arrivals).
+
+    Attributes:
+        kin: The robot's kinematics.
+        timing: The robot's timing model.
+        model: The perceived turntable model.
+        theta_start: Turntable angle at the start [rad].
+        scene: The soft model of the scene.
+        path: The checkpoints (wire.wire_path with bend_points).
+        orientations: Ring orientations tried.
+        face: The leading side of the hoop.
+        rng: The RRT's random numbers.
+        rrt_mod: The RRT module (planning.rrt).
+        frozen: Whether links are checked with the puzzle at the start angle.
+    """
 
     kin: object
     timing: object
@@ -120,7 +175,7 @@ class RrtFace:
         return len(self.path.frames)
 
     def angle(self, t: float) -> float:
-        """Turntable angle at time t after the start."""
+        """Returns the turntable angle [rad] at time t [s] after the start."""
         return self.theta_start + self.model.direction * self.model.omega * t
 
     def duration(self, a: np.ndarray, b: np.ndarray) -> float:
@@ -128,23 +183,31 @@ class RrtFace:
         return self.timing.move_duration(a, b)
 
     def link_angle(self, t: float) -> float:
-        """The angle links are checked at (frozen at the start in pass 1)."""
+        """Returns the angle [rad] links are checked at, time t [s] (frozen at the start in pass 1)."""
         return self.theta_start if self.frozen else self.angle(t)
 
     def edge_free(self, a: np.ndarray, b: np.ndarray, t: float) -> bool:
-        """Whether the edge a -> b starting at t is collision free."""
+        """Checks whether the edge a -> b [rad] starting at t [s] is collision free (check_moves)."""
         omega = 0.0 if self.frozen else self.model.omega
         check = check_moves(self.scene, lambda s: self.link_angle(t + s), omega, self.timing,
                             np.array([a, b]), np.array([-1, 0]))[0][0]
         return not check.hits
 
     def config_free(self, q: np.ndarray, t: float) -> bool:
-        """Whether q is collision free at time t."""
+        """Checks whether q [rad] is collision free at time t [s]."""
         return self.scene.clearance(q, self.link_angle(t)).free
 
     def candidates(self, arrivals: np.ndarray, previous) -> tuple[list, list]:
-        """Per checkpoint the IK candidates at its arrival (from pass 2 on: those near
-        the last pass's configuration, if any)."""
+        """Finds per checkpoint the IK candidates at its arrival.
+
+        Args:
+            arrivals: Arrival time at each checkpoint [s] (this pass's estimate).
+            previous: The last pass's checkpoint configurations, or None (pass 1);
+                with them only candidates within WARM_RADIUS are kept, if any.
+
+        Returns:
+            Per checkpoint the configurations and their orientations.
+        """
         cands, cand_orients = [], []
         for i in range(self.n):
             qs, os_ = _checkpoint_candidates(self.kin, self.model, self.path, i,
@@ -159,7 +222,13 @@ class RrtFace:
         return cands, cand_orients
 
     def _bad_nodes(self, cands, chosen, arrivals, node_free: dict) -> list:
-        """The chosen candidates that collide at their checkpoint (cached)."""
+        """Finds the chosen candidates that collide at their checkpoint (cached in node_free).
+
+        Checkpoint 0 must also be a waiting pose (waits_free).
+
+        Returns:
+            [(checkpoint, candidate index)] of the colliding ones.
+        """
         bad_nodes = []
         for k in range(self.n):
             key = (k, chosen[k])
@@ -172,7 +241,11 @@ class RrtFace:
         return bad_nodes
 
     def _link(self, cands, key, arrivals, links: dict):
-        """The RRT link of transition key (cached; None: not connected)."""
+        """Connects transition key = (k, candidate at k - 1, candidate at k) by RRT (cached in links).
+
+        Returns:
+            The link's waypoints, or None if the RRT did not connect it.
+        """
         if key not in links:
             k = key[0]
             stats: dict = {}
@@ -192,8 +265,20 @@ class RrtFace:
         return links[key]
 
     def select_and_connect(self, cands, arrivals, q_start, result: TraversalResult):
-        """Selects a sequence and connects it by RRT links, ruling out what collides,
-        until a sequence connects: (chosen, segments or None, selector)."""
+        """Selects a sequence and connects it by RRT links, ruling out what collides.
+
+        Repeats until a sequence connects or MAX_SELECTIONS is reached; the counts
+        go to result (selections, banned, ruled_out).
+
+        Args:
+            cands: Per checkpoint the candidates.
+            arrivals: Arrival time at each checkpoint [s].
+            q_start: The configuration before checkpoint 0 [rad].
+            result: The result being built.
+
+        Returns:
+            (chosen indices or None, the links or None, the selector).
+        """
         selector = Selector(cands, q_start)
         node_free: dict[tuple[int, int], bool] = {}
         links: dict[tuple[int, int, int], list[np.ndarray] | None] = {}
@@ -226,7 +311,15 @@ class RrtFace:
         return chosen, segs, selector
 
     def finish(self, waypoints, result: TraversalResult) -> TraversalResult:
-        """Random shortcuts over the whole path, then its check with the real timing."""
+        """Shortcuts the whole path at random, then checks it with its real timing.
+
+        Args:
+            waypoints: The joined links [rad].
+            result: The result being built (gets qs, moves, arrivals, plan).
+
+        Returns:
+            The result.
+        """
         waypoints = self.rrt_mod.shortcut(waypoints, self.duration, self.edge_free, rng=self.rng)
         qs = np.array(waypoints)
         result.feasible, result.qs = True, qs
@@ -245,7 +338,14 @@ class RrtFace:
 
 
 def join_segments(segs) -> tuple[list, list[int]]:
-    """The links joined into one waypoint list, and where each checkpoint is in it."""
+    """Joins the links into one waypoint list.
+
+    Args:
+        segs: The links, each a list of waypoints from one checkpoint to the next.
+
+    Returns:
+        The waypoints, and the index of each checkpoint in them.
+    """
     waypoints = [segs[0][0]]
     at_checkpoint = [0]
     for seg in segs:
@@ -256,7 +356,7 @@ def join_segments(segs) -> tuple[list, list[int]]:
 
 def _plan_rrt_face(kin, timing, model, theta_start, bend_points, scene, orientations, face,
                    entry, q_start, rng, rrt_mod) -> TraversalResult:
-    """plan_rrt for one leading face: passes until the arrival times settle."""
+    """Runs plan_rrt for one leading face: passes until the arrival times settle."""
     path = wire_path(0, entry, bend_points)
     ctx = RrtFace(kin, timing, model, theta_start, scene, path, orientations, face, rng, rrt_mod)
     n = ctx.n

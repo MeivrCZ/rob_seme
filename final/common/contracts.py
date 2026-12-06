@@ -1,8 +1,11 @@
 """Shared contracts of the solver: the data passed between its parts, and fakes.
 
-Every part of the pipeline (docs/SOLVER_PLAN.md) exchanges only these types.
-Changing a field breaks the others' code: agree on changes first and announce
-them in Prokop/NOTIFY.md (the team notices).
+Every part of the pipeline exchanges only these types: phase 1 (perception) hands a
+PerceptionResult to phase 2 (planning), which hands a PlanningResult to phase 3
+(execution). Changing a field breaks the other parts' code. The task numbers in the
+docstrings (P1.2, P2.6, ...) are those of the team's solver plan (the team's notes,
+Prokop/docs/SOLVER_PLAN.md in the repository); C13 is the contract decision on the
+leading side of the hoop.
 
 Conventions (as everywhere in final/):
 
@@ -23,10 +26,10 @@ Conventions (as everywhere in final/):
   roll r is checkpoint_T @ Rx(pi) @ Rz(r): the hoop's -z along the direction of
   travel, side B = the flat side of the ring that faces AWAY from the robot in
   q_home. Only this side is used: with side A leading the arm ends far too
-  close to the table at the bottom of the path. The targets are built by
-  Natka's hoop_targets (P2.2), which still has side A (NOTIFY 2026-11-22).
-* The puzzle path itself (PuzzlePath of puzzle D) comes from Natka's
-  crs_puzzle_d_hoop_path.puzzle_path_contract (P2.1).
+  close to the table at the bottom of the path. The planner's targets are built by
+  common.hoop_pose (face -1); the older common.hoop_targets still has side A.
+* The puzzle path itself (PuzzlePath of puzzle D) comes from
+  planning.puzzle_path.puzzle_path_contract (P2.1).
 
 The fakes (example_model, fake_measurements, example_plan) let
 every part be developed and tested before the parts it depends on exist.
@@ -46,13 +49,13 @@ from typing import Protocol
 
 import numpy as np
 
-SPIN_PERIOD = 28.0  # s per revolution at the slowest speed (docs/MEASUREMENTS.md)
+SPIN_PERIOD = 28.0  # s per revolution at the slowest speed (measured; the team's notes)
 OMEGA = 2 * np.pi / SPIN_PERIOD  # rad/s, magnitude of the turntable speed
-CAMERA_DELAY = 0.11  # s, age of the image when grab_image returns
+CAMERA_DELAY = 0.11  # s, age of the image when grab_image returns (measured, experiment E8)
 
 
 def rot_z(angle: float) -> np.ndarray:
-    """Rotation about z as a 4x4 transform.
+    """Return the rotation about z as a 4x4 transform.
 
     Args:
         angle: Angle [rad].
@@ -67,7 +70,7 @@ def rot_z(angle: float) -> np.ndarray:
 
 
 def translation(x: float, y: float, z: float) -> np.ndarray:
-    """Translation as a 4x4 transform.
+    """Return the translation as a 4x4 transform.
 
     Args:
         x: Offset x [m].
@@ -84,7 +87,9 @@ def translation(x: float, y: float, z: float) -> np.ndarray:
 
 @functools.lru_cache(maxsize=1)
 def _fixed_frames() -> dict[str, np.ndarray]:
-    """Fixed transforms of the task models (from their URDFs) and constants.
+    """Load the fixed transforms of the task models (from their URDFs) and constants.
+
+    Cached: the URDFs are read once.
 
     Returns:
         table_z [m]; T_top: turntable top in the turntable frame; base_z: base
@@ -156,7 +161,7 @@ class TurntableModel:
     covariance: np.ndarray | None = None
 
     def theta_at(self, t: float) -> float:
-        """Turntable angle at a time.
+        """Return the turntable angle at a time.
 
         Args:
             t: Time [s, time.monotonic()].
@@ -167,22 +172,36 @@ class TurntableModel:
         return self.theta_ref + self.direction * self.omega * (t - self.t_ref)
 
     def top_T(self, theta: float) -> np.ndarray:
-        """Pose of the turntable top (its centre, top surface) at angle theta."""
+        """Return the pose of the turntable top (its centre, top surface) at angle theta.
+
+        Args:
+            theta: Turntable angle [rad].
+
+        Returns:
+            4x4 transform, robot frame.
+        """
         f = _fixed_frames()
         return (translation(*self.axis_xy, float(f["table_z"])) @ rot_z(theta)
                 @ f["T_top"])
 
     def base_T(self, theta: float) -> np.ndarray:
-        """Pose of the base frame (centre, bottom of the plate) at angle theta."""
+        """Return the pose of the base frame (centre, bottom of the plate) at angle theta.
+
+        Args:
+            theta: Turntable angle [rad].
+
+        Returns:
+            4x4 transform, robot frame.
+        """
         f = _fixed_frames()
         return (self.top_T(theta) @ translation(*self.base_offset, float(f["base_z"]))
                 @ rot_z(self.base_yaw))
 
     def puzzle_T(self, theta: float) -> np.ndarray:
-        """Pose of the puzzle frame at angle theta.
+        """Return the pose of the puzzle frame at angle theta.
 
-        Reference implementation; the turntable chain of task P1.1 must give
-        the same result.
+        Reference implementation; the turntable chain (common.turntable_chain, task
+        P1.1) must give the same result.
 
         Args:
             theta: Turntable angle [rad].
@@ -193,7 +212,7 @@ class TurntableModel:
         return self.base_T(theta) @ _fixed_frames()["T_mount"]
 
     def checkpoint_T(self, path: PuzzlePath, i: int, theta: float) -> np.ndarray:
-        """Pose of checkpoint i of a path at angle theta.
+        """Return the pose of checkpoint i of a path at angle theta.
 
         Args:
             path: The puzzle path.
@@ -206,7 +225,7 @@ class TurntableModel:
         return self.puzzle_T(theta) @ path.frames[i]
 
     def measurement_at(self, t: float) -> tuple[np.ndarray, float]:
-        """What a perfect camera would measure at a time.
+        """Return what a perfect camera would measure at a time.
 
         Args:
             t: Capture time [s].
@@ -252,13 +271,24 @@ class PuzzlePath:
 
 
 class RobotTiming(Protocol):
-    """Timing of the robot's moves (P3.2 -> P2.6, P3.3)."""
+    """Timing of the robot's moves (P3.2 -> P2.6, P3.3); implemented by execution.timing."""
 
     def move_duration(self, q0: np.ndarray, q1: np.ndarray, speed: float) -> float:
-        """Duration [s] of one coordinated move q0 -> q1 at a relative speed."""
+        """Return the duration [s] of one coordinated move q0 -> q1.
+
+        Args:
+            q0: Start configuration [rad], shape (6,).
+            q1: End configuration [rad], shape (6,).
+            speed: Relative robot speed [-].
+        """
 
     def blends(self, dq_prev: np.ndarray, dq_next: np.ndarray) -> bool:
-        """Whether the next queued move blends into the previous one (no stop)."""
+        """Return whether the next queued move blends into the previous one (no stop).
+
+        Args:
+            dq_prev: Joint displacement of the previous move [rad].
+            dq_next: Joint displacement of the next move [rad].
+        """
 
 
 @dataclass
@@ -278,7 +308,7 @@ class PhaseEstimate:
     covariance: np.ndarray
 
     def predict(self, t: float) -> tuple[float, float]:
-        """Predicted angle and its standard deviation at a time.
+        """Return the predicted angle and its standard deviation at a time.
 
         Args:
             t: Time [s].
@@ -299,7 +329,7 @@ class PhaseTracker(Protocol):
     """
 
     def estimate(self) -> PhaseEstimate:
-        """The latest estimate of the rotation (including all measurements so far)."""
+        """Return the latest estimate of the rotation (including all measurements so far)."""
 
 
 class ModelTracker:
@@ -311,7 +341,7 @@ class ModelTracker:
     """
 
     def __init__(self, model: TurntableModel, clock=None) -> None:
-        """Creates the tracker.
+        """Create the tracker.
 
         Args:
             model: The model (in tests: the simulator's truth).
@@ -322,7 +352,7 @@ class ModelTracker:
         self.clock = clock or time.monotonic
 
     def estimate(self) -> PhaseEstimate:
-        """The model's angle now, with zero uncertainty."""
+        """Return the model's angle now, with zero uncertainty."""
         t = self.clock()
         return PhaseEstimate(t=t, theta=self.model.theta_at(t),
                              omega=self.model.direction * self.model.omega,
@@ -384,7 +414,7 @@ class Plan:
 # --- Fakes ---
 
 def example_model(direction: int = 1, t_ref: float = 0.0) -> TurntableModel:
-    """A typical turntable model: in the work area, base slightly off the axis.
+    """Return a typical turntable model: in the work area, base slightly off the axis.
 
     Args:
         direction: Spin direction (+1 / -1).
@@ -403,7 +433,7 @@ def fake_measurements(model: TurntableModel, times: np.ndarray,
                       p_one_marker: float = 0.1, p_missing: float = 0.0,
                       rng: np.random.Generator | None = None
                       ) -> list[BaseMeasurement]:
-    """Synthetic camera measurements of a model.
+    """Generate synthetic camera measurements of a model.
 
     Args:
         model: The true model.
@@ -433,7 +463,7 @@ def fake_measurements(model: TurntableModel, times: np.ndarray,
 
 
 def example_plan(speed: float = 0.2) -> Plan:
-    """A hand-made feasible plan (small joint moves near q_home), for the executor.
+    """Return a hand-made feasible plan (small joint moves near q_home), for the executor.
 
     Not related to any real path; the structure and the timing are meaningful:
     t_rel from execution.timing.RobotTiming.schedule as the contract requires.

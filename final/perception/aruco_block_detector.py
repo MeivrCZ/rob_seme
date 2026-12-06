@@ -1,16 +1,26 @@
-"""Locate the centre and rotation of the block using one or two ArUco markers.
+"""Locate the centre and rotation of the base (the "block") in an image from its ArUco markers.
+
+Phase 1 (perception) and the phase-3 camera tracker measure the base on the turntable
+with this detector; `perception.turntable_orbit.measure_base_pose` maps its result to
+the robot frame. It works with one or two visible markers: with one, the centre is
+found from the marker's calibrated offset to the centre, in the marker's own plane.
+
+Markers: DICT_4X4_50, ID 1 (top left), ID 2 (bottom right). The default geometry is
+calibrated from a 1920 x 1200 reference photograph. Coordinates are pixels (x right,
+y down); the angle is in degrees, positive clockwise in the image. No camera
+calibration is needed for image coordinates; for higher accuracy, undistort the
+images beforehand.
 
 Usage:
-    python -m pip install opencv-contrib-python numpy
-    python aruco_block_detector.py "image.png"
+    From the repo root::
 
-Markers: DICT_4X4_50, ID 1 (top left), ID 2 (bottom right).
-The default geometry is calibrated from a 1920 x 1200 reference photograph.
-Coordinates are pixels (x right, y down). The angle is in degrees,
-positive clockwise in the image.
+        uv run final/perception/aruco_block_detector.py IMAGE [--output FILE]
+        uv run final/perception/aruco_block_detector.py IMAGE --calibrate --config FILE
 
-The camera calibration matrix is not needed when only image coordinates
-are wanted. For higher accuracy, undistort the images beforehand.
+    The first form prints the detection and writes a visualisation (default
+    detekce_bloku.png in the current directory); --config FILE loads the marker
+    offsets from a JSON file. The second recalibrates the offsets from an image
+    with both markers visible and saves them to FILE.
 """
 
 from __future__ import annotations
@@ -26,7 +36,16 @@ import numpy as np
 
 @dataclass
 class BlockPose:
-    """Result of one detection."""
+    """Result of one detection.
+
+    Attributes:
+        center_px: The block's centre (x, y), rounded [px].
+        angle_deg: Angle of the markers' x axis against the image horizontal,
+            positive clockwise [deg].
+        visible_ids: The detected marker IDs, sorted.
+        corners_by_id: The corners (4x2 [px]: top left, top right, bottom right,
+            bottom left) of each detected marker.
+    """
 
     center_px: tuple[int, int]
     angle_deg: float
@@ -38,12 +57,14 @@ class ArucoBlockDetector:
     """Block detector that also works reliably with a single visible marker.
 
     The offset from a marker to the block centre is in the marker's local units:
-    (u, v) = (0,0) at the marker's top-left corner and (1,1) at the bottom-right.
+    (u, v) = (0, 0) at the marker's top-left corner and (1, 1) at the bottom-right.
     A homography per marker maps this offset into the current image.
 
-    The default offsets were computed from the supplied sample photograph.
-    When the marker layout / size changes, call calibrate(...) on an image
-    with both markers visible.
+    The default offsets were computed from the reference photograph. When the marker
+    layout or size changes, call `calibrate` on an image with both markers visible.
+
+    Attributes:
+        offsets_uv: The block centre in each marker's local units, by marker ID.
     """
 
     DICTIONARY = cv2.aruco.DICT_4X4_50
@@ -60,7 +81,12 @@ class ArucoBlockDetector:
     )
 
     def __init__(self, calibration_file: str | Path | None = None):
-        """Create the ArUco detector; optionally load marker offsets from a JSON file."""
+        """Create the ArUco detector (sub-pixel corner refinement).
+
+        Args:
+            calibration_file: A JSON file with the marker offsets (see
+                `save_calibration`); None keeps DEFAULT_OFFSETS_UV.
+        """
         params = cv2.aruco.DetectorParameters()
         params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
         aruco_dict = cv2.aruco.getPredefinedDictionary(self.DICTIONARY)
@@ -74,14 +100,14 @@ class ArucoBlockDetector:
     def _gray(frame: np.ndarray) -> np.ndarray:
         """Convert a BGR/BGRA/grayscale image to grayscale; reject empty or other images."""
         if frame is None or frame.size == 0:
-            raise ValueError("Obrazek je prazdny.")
+            raise ValueError("The image is empty.")
         if frame.ndim == 2:
             return frame
         if frame.ndim == 3 and frame.shape[2] == 3:
             return cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         if frame.ndim == 3 and frame.shape[2] == 4:
             return cv2.cvtColor(frame, cv2.COLOR_BGRA2GRAY)
-        raise ValueError("Ocekavan obrazek BGR, BGRA nebo grayscale.")
+        raise ValueError("Expected a BGR, BGRA or grayscale image.")
 
     def _markers(self, frame: np.ndarray) -> dict[int, np.ndarray]:
         """Detect the known markers and return their 4x2 corner arrays by ID."""
@@ -109,10 +135,19 @@ class ArucoBlockDetector:
         return cv2.perspectiveTransform(point, H)[0, 0].astype(np.float64)
 
     def detect(self, frame: np.ndarray) -> BlockPose | None:
-        """Return the centre position and angle, or None if no marker is recognised.
+        """Detect the block's centre and angle in an image.
 
-        With two markers it uses their centres; with one it estimates the
-        centre from the calibrated offset in the marker's local plane.
+        With two markers it uses their centres; with one it estimates the centre
+        from the calibrated offset in the marker's local plane.
+
+        Args:
+            frame: A BGR, BGRA or grayscale image.
+
+        Returns:
+            The detection, or None if no known marker is recognised.
+
+        Raises:
+            ValueError: The image is empty or has an unsupported number of channels.
         """
         markers = self._markers(frame)
         if not markers:
@@ -143,8 +178,8 @@ class ArucoBlockDetector:
     @staticmethod
     def _x_axis_angle_deg(markers: dict[int, np.ndarray]) -> float:
         """Angle [deg] of the markers' mean X axis against the image horizontal."""
-        # Direction of the markers' X axis, orientation against the image's horizontal axis.
-        # Both markers are stuck on the block in the same orientation.
+        # Both markers are stuck on the block in the same orientation, so their x axes
+        # can be averaged.
         directions = []
         for corners in markers.values():
             # Averaging the top and bottom edges suppresses corner-detection noise.
@@ -161,20 +196,27 @@ class ArucoBlockDetector:
     ) -> tuple[float, float]:
         """Recalibrate the offsets from a photograph in which both markers are visible.
 
-        center_px can be given by hand (the true block centre in the reference
-        image). If missing, the midpoint between the marker centres is used.
-        Returns the reference centre in image pixels.
+        Args:
+            frame: The reference image.
+            center_px: The true block centre in the image [px], given by hand; None
+                uses the midpoint between the marker centres.
+
+        Returns:
+            The reference centre [px].
+
+        Raises:
+            ValueError: A marker is not visible, or @center_px is not a pair.
         """
         markers = self._markers(frame)
         if 1 not in markers or 2 not in markers:
-            raise ValueError("Kalibrace vyzaduje obe znacky (ID 1 a 2).")
+            raise ValueError("Calibration needs both markers (ID 1 and 2).")
 
         if center_px is None:
             center = 0.5 * (markers[1].mean(axis=0) + markers[2].mean(axis=0))
         else:
             center = np.asarray(center_px, dtype=np.float32)
             if center.shape != (2,):
-                raise ValueError("center_px musi byt dvojice (x, y).")
+                raise ValueError("center_px must be a pair (x, y).")
 
         for marker_id, corners in markers.items():
             inv_H = np.linalg.inv(self._homography(corners))
@@ -183,17 +225,24 @@ class ArucoBlockDetector:
         return float(center[0]), float(center[1])
 
     def save_calibration(self, path: str | Path) -> None:
-        """Write the marker offsets to a JSON file."""
+        """Write the marker offsets to a JSON file at @path."""
         content = {str(k): list(v) for k, v in self.offsets_uv.items()}
         Path(path).write_text(json.dumps(content, indent=2), encoding="utf-8")
 
     def load_calibration(self, path: str | Path) -> None:
-        """Read the marker offsets of IDs 1 and 2 from a JSON file."""
+        """Read the marker offsets of IDs 1 and 2 from a JSON file.
+
+        Args:
+            path: A file written by `save_calibration`.
+
+        Raises:
+            ValueError: The offset of a marker is missing or not a pair.
+        """
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         for marker_id in (1, 2):
             key = str(marker_id)
             if key not in data or len(data[key]) != 2:
-                raise ValueError(f"Chybi kalibrace znacky ID {marker_id}.")
+                raise ValueError(f"The calibration of marker ID {marker_id} is missing.")
         self.offsets_uv = {
             marker_id: (float(data[str(marker_id)][0]), float(data[str(marker_id)][1]))
             for marker_id in (1, 2)
@@ -201,10 +250,18 @@ class ArucoBlockDetector:
 
     @staticmethod
     def draw(frame: np.ndarray, pose: BlockPose | None) -> np.ndarray:
-        """Draw the markers, the centre and the rotation direction into a copy of the image."""
+        """Draw the markers, the centre and the rotation direction into a copy of an image.
+
+        Args:
+            frame: The image (BGR, BGRA or grayscale).
+            pose: The detection; None draws "Block not found".
+
+        Returns:
+            The BGR visualisation.
+        """
         vis = _bgr_copy(frame)
         if pose is None:
-            cv2.putText(vis, "Blok nenalezen", (30, 60),
+            cv2.putText(vis, "Block not found", (30, 60),
                         cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 0, 255), 3)
             return vis
 
@@ -221,10 +278,10 @@ class ArucoBlockDetector:
         endpoint = (int(x + 135 * np.cos(a)), int(y + 135 * np.sin(a)))
         cv2.arrowedLine(vis, (x, y), endpoint, (0, 0, 255), 4,
                         cv2.LINE_AA, tipLength=0.2)
-        cv2.putText(vis, f"Stred: ({x}, {y}) | Uhel: {pose.angle_deg:+.2f} deg",
+        cv2.putText(vis, f"Centre: ({x}, {y}) | Angle: {pose.angle_deg:+.2f} deg",
                     (30, 62), cv2.FONT_HERSHEY_SIMPLEX, 1.2,
                     (10, 40, 220), 3, cv2.LINE_AA)
-        cv2.putText(vis, f"Viditelne znacky: {pose.visible_ids}",
+        cv2.putText(vis, f"Visible markers: {pose.visible_ids}",
                     (30, 108), cv2.FONT_HERSHEY_SIMPLEX, 0.85,
                     (10, 40, 220), 2, cv2.LINE_AA)
         return vis
@@ -240,41 +297,41 @@ def _bgr_copy(frame: np.ndarray) -> np.ndarray:
 
 
 def main() -> None:
-    """Command line: detect (and optionally calibrate) the block in one image and save a visualisation."""
-    parser = argparse.ArgumentParser(description="Detekce stredu a natoceni ArUco bloku")
-    parser.add_argument("image", help="Cesta ke snimku")
+    """Detect (and optionally calibrate) the block in one image and save a visualisation."""
+    parser = argparse.ArgumentParser(description="Detect the centre and rotation of the ArUco block")
+    parser.add_argument("image", help="path to the image")
     parser.add_argument("--calibrate", action="store_true",
-                        help="Zkalibrovat z tohoto snimku (musi byt videt obe znacky)")
+                        help="calibrate from this image (both markers must be visible)")
     parser.add_argument("--config", default=None,
-                        help="Soubor JSON s kalibraci, k nacteni nebo ulozeni")
+                        help="JSON file with the calibration, to load or (with --calibrate) save")
     parser.add_argument("--output", default="detekce_bloku.png",
-                        help="Cesta k obrazku s vykreslenou detekci")
+                        help="path of the image with the drawn detection")
     args = parser.parse_args()
 
     frame = cv2.imread(args.image)
     if frame is None:
-        parser.error(f"Nelze otevrit obrazek: {args.image}")
+        parser.error(f"Cannot open the image: {args.image}")
 
     detector = ArucoBlockDetector(
         calibration_file=args.config if args.config and not args.calibrate else None
     )
     if args.calibrate:
         center = detector.calibrate(frame)
-        print(f"Kalibracni stred: ({center[0]:.1f}, {center[1]:.1f})")
+        print(f"Calibration centre: ({center[0]:.1f}, {center[1]:.1f})")
         if args.config:
             detector.save_calibration(args.config)
-            print(f"Kalibrace ulozena: {args.config}")
+            print(f"Calibration saved: {args.config}")
 
     pose = detector.detect(frame)
     if pose:
-        print(f"Stred: {pose.center_px}, uhel: {pose.angle_deg:+.2f} stupnu, "
-              f"viditelne ID: {pose.visible_ids}")
+        print(f"Centre: {pose.center_px}, angle: {pose.angle_deg:+.2f} deg, "
+              f"visible IDs: {pose.visible_ids}")
     else:
-        print("Blok nenalezen.")
+        print("Block not found.")
 
     if not cv2.imwrite(args.output, detector.draw(frame, pose)):
-        raise OSError(f"Nepodarilo se ulozit soubor: {args.output}")
-    print(f"Vizualizace: {args.output}")
+        raise OSError(f"Could not write the file: {args.output}")
+    print(f"Visualisation: {args.output}")
 
 
 if __name__ == "__main__":

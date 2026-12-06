@@ -1,6 +1,7 @@
-"""Rebuilds a broken (holey, non-manifold) mesh into a watertight solid.
+"""Offline tool library: rebuild a broken (holey, non-manifold) mesh into a watertight solid.
 
-Used by robodk2urdf.py for the RoboDK link meshes, which miss triangles. Their
+Used by `tools.robodk2urdf` for the RoboDK link meshes, which miss triangles (the
+collision checks need closed solids). A library only: no command line. Their
 vertices are correct, so the solid is rebuilt from them: the surface is split into
 convex patches, each patch is replaced by the convex hull of its vertices, and the
 hulls are united. This keeps the original geometry exactly where it is convex and
@@ -21,8 +22,8 @@ import numpy as np
 import trimesh
 from trimesh.proximity import closest_point
 
-TOL = 0.05  # mm, distance of a triangle centre from its patch hull
-FLAT_THICKNESS = 1.0  # mm, thickness given to flat strips that lie on no hull
+TOL = 0.05  # [mm] largest distance of a triangle centre from a hull to count as lying on it
+FLAT_THICKNESS = 1.0  # [mm] thickness given to flat strips that lie on no hull
 
 
 def _hull(points: np.ndarray) -> trimesh.Trimesh | None:
@@ -99,7 +100,7 @@ def convex_patches(m: trimesh.Trimesh) -> list[np.ndarray]:
 
 
 def _face_neighbours(m: trimesh.Trimesh) -> defaultdict[int, set]:
-    """Edge-adjacent faces of every face of a mesh."""
+    """Return the edge-adjacent faces of every face of mesh @m."""
     neighbours = defaultdict(set)
     for a, b in m.face_adjacency:
         neighbours[a].add(b)
@@ -198,10 +199,18 @@ def _convex_pieces(mm: trimesh.Trimesh) -> list[trimesh.Trimesh]:
 
 
 def _deviation_report(solid: trimesh.Trimesh, pts: np.ndarray, pieces: int) -> dict:
-    """The report of rebuild_watertight from the original surface samples [mm].
+    """Build the report of rebuild_watertight from samples of the original surface.
 
     The original surface must not stick out of the solid (positive signed
     distance = inside), and the solid must not swallow original surface.
+
+    Args:
+        solid: The rebuilt solid [mm].
+        pts: Points sampled on the original surface [mm].
+        pieces: Number of convex pieces.
+
+    Returns:
+        {"pieces", "outside_max_mm", "swallowed_frac"} (see rebuild_watertight).
     """
     sd = trimesh.proximity.signed_distance(solid, pts)
     return {

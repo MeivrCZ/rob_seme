@@ -1,6 +1,6 @@
 """Simulated station camera: an image of the scene rendered from the camera pose.
 
-The perception module gets the same input as on the real station, a
+Part of the simulator. The perception module gets the same input as on the real station, a
 1920 x 1200 BGR uint8 image, but rendered from the simulation's scene: the robot
 with the adapter and hoop, the turntable with the base (ArUco markers) and the
 puzzle, on the table. Flat colours with simple lighting: good for checking the
@@ -13,7 +13,7 @@ Example:
         image = renderer.render(q, placement, turntable_angle)
 
 CRS93Sim.grab_image uses it with the measured timing of the real camera. The
-camera parameters (Camera) default to the camera model of cell.py; going to the
+camera parameters (Camera) default to the camera model of common.cell; going to the
 real robot means replacing them by the calibrated ones on the perception side.
 
 Rendering is off-screen OpenGL (moderngl; EGL on Linux, so it works headless and
@@ -34,7 +34,7 @@ from common.placement import HOOP_MOUNT, MODELS, Placement, TaskScene, load_urdf
 TABLE_COLOR = (0.84, 0.84, 0.84)  # renders as ~215 grey, like the real table image
 TABLE_HALF = 1.5  # m, half side of the table quad
 AMBIENT, DIFFUSE = 0.55, 0.45  # lighting: ambient + Lambert from LIGHT_DIR
-LIGHT_DIR = np.array([0.3, 0.2, 1.0]) / np.linalg.norm([0.3, 0.2, 1.0])
+LIGHT_DIR = np.array([0.3, 0.2, 1.0]) / np.linalg.norm([0.3, 0.2, 1.0])  # unit, mostly from above
 NEAR, FAR = 0.01, 5.0  # m, clipping planes
 SAMPLES = 4  # multisampling (smooth edges)
 
@@ -82,7 +82,7 @@ class Camera:
     resolution: tuple[int, int] = CAMERA_RESOLUTION
 
     def project(self, p: np.ndarray) -> np.ndarray:
-        """Projects points into the image.
+        """Project points into the image.
 
         Args:
             p: Point(s) [m], robot base frame, shape (3,) or (n, 3).
@@ -96,7 +96,7 @@ class Camera:
         return uv.T[0] if len(p) == 1 else uv.T
 
     def gl_projection(self) -> np.ndarray:
-        """OpenGL projection matrix from the camera frame to clip space.
+        """Return the OpenGL projection matrix from the camera frame to clip space.
 
         Image row v = 0 maps to the first row read back from the framebuffer,
         so the image needs no flip.
@@ -114,7 +114,7 @@ class Camera:
 
 
 def _flat(mesh) -> tuple[np.ndarray, np.ndarray]:
-    """Per-triangle vertices and face normals (flat shading).
+    """Return per-triangle vertices and face normals (flat shading).
 
     Args:
         mesh: trimesh.Trimesh.
@@ -128,7 +128,7 @@ def _flat(mesh) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _table_geometry() -> tuple[np.ndarray, np.ndarray]:
-    """The table: a quad (two triangles) at TABLE_Z, normals up.
+    """Return the table: a quad (two triangles) at TABLE_Z, normals up.
 
     Returns:
         Vertices (6, 3) and normals (6, 3), float32.
@@ -140,7 +140,7 @@ def _table_geometry() -> tuple[np.ndarray, np.ndarray]:
 
 
 def _create_context():
-    """A standalone OpenGL context: EGL on Linux (headless) if available.
+    """Create a standalone OpenGL context: EGL on Linux (headless) if available.
 
     Returns:
         The moderngl context.
@@ -194,7 +194,7 @@ class _GLState:
 
 
 def _visuals(urdf) -> list[tuple[str, object, np.ndarray]]:
-    """Visual meshes of a URDF with their colours.
+    """Return the visual meshes of a URDF with their colours.
 
     Args:
         urdf: yourdfpy.URDF (its current configuration is irrelevant).
@@ -220,11 +220,11 @@ class SceneRenderer:
     """
 
     def __init__(self, task: TaskScene, camera: Camera | None = None) -> None:
-        """Loads the visual meshes; the OpenGL context is made on the first render.
+        """Load the visual meshes; the OpenGL context is made on the first render.
 
         Args:
             task: The task models (turntable, base, puzzle; their frames).
-            camera: Camera model; default: cell.py's.
+            camera: Camera model; default: common.cell's.
         """
         self.camera = camera or Camera()
         self._task = task
@@ -238,7 +238,7 @@ class SceneRenderer:
         self._gl: dict[int, _GLState] = {}  # OpenGL state per thread
 
     def prepare(self) -> None:
-        """Makes the OpenGL context of the calling thread, if it has none yet.
+        """Make the OpenGL context of the calling thread, if it has none yet.
 
         render() does it too; call it ahead to keep the first render fast.
         """
@@ -246,7 +246,7 @@ class SceneRenderer:
             self._gl[threading.get_ident()] = self._init_gl()
 
     def _init_gl(self) -> _GLState:
-        """Creates a context with the shaders, meshes and framebuffers.
+        """Create a context with the shaders, meshes and framebuffers.
 
         Returns:
             The OpenGL objects of the calling thread.
@@ -269,7 +269,7 @@ class SceneRenderer:
 
     def poses(self, q: np.ndarray, placement: Placement,
               turntable_angle: float) -> dict[str, np.ndarray]:
-        """World poses of the groups of the scene.
+        """Return the world poses of the groups of the scene.
 
         Args:
             q: Robot configuration [rad].
@@ -295,7 +295,7 @@ class SceneRenderer:
 
     def render(self, q: np.ndarray, placement: Placement,
                turntable_angle: float) -> np.ndarray:
-        """Renders the camera image of the scene.
+        """Render the camera image of the scene.
 
         Args:
             q: Robot configuration [rad].
@@ -304,6 +304,9 @@ class SceneRenderer:
 
         Returns:
             Image (height, width, 3), BGR uint8, like CRS93.grab_image.
+
+        Raises:
+            ValueError: The camera resolution changed after prepare().
         """
         self.prepare()
         gl = self._gl[threading.get_ident()]
@@ -329,7 +332,7 @@ class SceneRenderer:
         return np.ascontiguousarray(rgb[:, :, ::-1])
 
     def _draws(self, groups: dict[str, np.ndarray]) -> list[tuple[np.ndarray, object]]:
-        """World pose and colour of every drawn mesh, in the order of the vertex arrays.
+        """Return the world pose and colour of every drawn mesh, in the order of the vertex arrays.
 
         Args:
             groups: Group poses from poses() (the robot URDF already posed there).

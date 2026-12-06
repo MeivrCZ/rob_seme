@@ -1,13 +1,20 @@
-"""Converts the STEP models of the hardware repo into the STL meshes of the URDFs.
+"""Offline tool: convert the STEP models of the hardware repo into the STL meshes of the URDFs.
+
+Tessellates the puzzles, the CRS adapter, the hoop and the base (SOURCES, paths
+relative to the hardware repo `common.paths.HW_REPO`) with OpenCASCADE (OCP, the
+optional `cad` dependency group, imported only when converting). The meshes keep the
+STEP file's origin and units (mm); the URDFs scale them by 0.001. The base is
+additionally split into base_plate.stl + base_markers.stl and the hoop into
+hoop_white.stl + hoop_blue.stl, for colouring only.
 
 Usage:
     From the repo root (needs the optional `cad` dependency group)::
 
-        uv run --group cad final/tools/step2stl.py [output_dir]   # default final/models/meshes
+        uv run --group cad final/tools/step2stl.py [output_dir]
 
-Meshes keep the STEP-file origin and units (mm); the URDFs scale them by 0.001.
-The base is additionally split into base_plate.stl + base_markers.stl and the hoop
-into hoop_white.stl + hoop_blue.stl for colouring.
+    Writes <name>.stl for every source and the colour splits into output_dir
+    (default final/models/meshes), and prints each mesh's volume against the CAD
+    volume, its watertightness and bounds.
 """
 
 import argparse
@@ -16,18 +23,13 @@ from pathlib import Path
 
 import numpy as np
 import trimesh
-from OCP.BRepGProp import BRepGProp
-from OCP.BRepMesh import BRepMesh_IncrementalMesh
-from OCP.GProp import GProp_GProps
-from OCP.StlAPI import StlAPI_Writer
-from OCP.STEPControl import STEPControl_Reader
 
 if __package__ in (None, ""):  # run as a file: final/ on the import path (its packages)
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import paths  # noqa: E402
 HW = paths.HW_REPO
 
-# STEP file (relative to the hw repo) -> mesh name
+# STEP file (relative to the hardware repo) -> mesh name
 SOURCES = {
     "puzzles/A.step": "puzzle_A",
     "puzzles/B.step": "puzzle_B",
@@ -41,7 +43,7 @@ SOURCES = {
 
 
 def convert(src: Path, dst: Path) -> float:
-    """Tessellates a STEP model into a binary STL.
+    """Tessellate a STEP model into a binary STL.
 
     Args:
         src: The STEP file.
@@ -50,10 +52,19 @@ def convert(src: Path, dst: Path) -> float:
     Returns:
         The volume of the CAD solid [mm^3], to compare with the mesh.
     """
+    # OCP is optional (uv group "cad"): imported here so that importing this module
+    # (e.g. by the doc generator) does not need it.
+    from OCP.BRepGProp import BRepGProp
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.GProp import GProp_GProps
+    from OCP.StlAPI import StlAPI_Writer
+    from OCP.STEPControl import STEPControl_Reader
+
     r = STEPControl_Reader()
     assert r.ReadFile(str(src)) == 1, src
     r.TransferRoots()
     shape = r.OneShape()
+    # linear deflection 0.02 mm, angular deflection 0.2 rad, in parallel
     BRepMesh_IncrementalMesh(shape, 0.02, False, 0.2, True)
     w = StlAPI_Writer()
     w.ASCIIMode = False
@@ -64,7 +75,7 @@ def convert(src: Path, dst: Path) -> float:
 
 
 def split_base_markers(base: Path) -> None:
-    """Splits the base mesh into the white plate and the black ArUco markers.
+    """Split the base mesh into the white plate and the black ArUco markers.
 
     For colouring only, the URDF collision still uses the whole mesh. The black
     marker parts are a 0.6 mm relief on top of the plate surface (z = 5.0 .. 5.6
@@ -81,7 +92,7 @@ def split_base_markers(base: Path) -> None:
 
 
 def split_hoop_colours(hoop: Path) -> None:
-    """Splits the hoop mesh into its two filament colours.
+    """Split the hoop mesh into its two filament colours.
 
     For colouring only. The hoop is printed flat (STEP z = -6.6 .. 0 mm) with
     filament changes at 0.8 mm and 5.8 mm (see print_files/hoop_dualcolor_*.gcode,
@@ -110,13 +121,19 @@ def split_hoop_colours(hoop: Path) -> None:
 
 
 def _in_change_planes(m: trimesh.Trimesh) -> np.ndarray:
-    """Which faces lie in a filament-change plane (z = -0.8 or -5.8 mm), a boolean per face."""
+    """Return which faces of @m lie in a filament-change plane (z = -0.8 or -5.8 mm), per face."""
     z = m.vertices[m.faces][:, :, 2]  # (faces, 3) vertex heights
     return np.any([np.all(np.abs(z - h) < 1e-6, axis=1) for h in (-0.8, -5.8)], axis=0)
 
 
 def _print_summary(name: str, cad_volume: float, dst: Path) -> None:
-    """Prints the CAD and mesh volumes, watertightness, face count and bounds of a mesh."""
+    """Print the CAD and mesh volumes, watertightness, face count and bounds of a mesh.
+
+    Args:
+        name: The mesh name.
+        cad_volume: The CAD solid's volume [mm^3].
+        dst: The STL file.
+    """
     m = trimesh.load(dst)
     print(f"{name:12s} cad_vol={cad_volume:10.1f} mesh_vol={m.volume:10.1f} "
           f"wt={m.is_watertight} faces={len(m.faces)}")
@@ -124,7 +141,7 @@ def _print_summary(name: str, cad_volume: float, dst: Path) -> None:
 
 
 def main() -> None:
-    """Converts all SOURCES and splits the base and hoop meshes for colouring."""
+    """Convert all SOURCES and split the base and hoop meshes for colouring."""
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("output_dir", nargs="?", type=Path,

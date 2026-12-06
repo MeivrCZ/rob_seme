@@ -1,7 +1,9 @@
-"""Records joint trajectories of short test moves, on the real robot or the sim.
+"""Record joint trajectories of short test moves, on the real robot or the simulator.
 
-Measures the real motion profile, the delays of the serial line and how queued
-moves are blended (experiments E5 and E6 in docs/EXPERIMENTS.md).
+Lab tools. Measures the real motion profile, the delays of the serial line and how
+queued moves are blended (experiments E5 and E6 in the team's notes,
+Prokop/docs/EXPERIMENTS.md in the repository); the simulator's CRS93Sim and the
+executor's timing model were tuned from these logs.
 
 Usage:
     From the repo root::
@@ -37,13 +39,13 @@ if __package__ in (None, ""):  # run as a file: final/ on the import path (its p
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import paths  # noqa: E402
 
-SETTLE = 0.5  # s, logging continues after in_motion() turns False
-SAMPLE_DT = 0.01  # s, at most 100 Hz (the real get_q is a serial query, slower)
+SETTLE = 0.5  # [s] logging continues this long after in_motion() turns False
+SAMPLE_DT = 0.01  # [s] at most 100 Hz (the real get_q is a serial query, slower)
 D = np.deg2rad
+MOVED = 2e-4  # [rad] a joint counts as moving after this change (~10 IRC)
 
 # name: (relative speed, list of joint offsets from q_home [deg] sent without
 # waiting in between; the return to q_home is logged as part of the test)
-MOVED = 2e-4  # rad, a joint counts as moving after this change (~10 IRC)
 TESTS = {
     "j1_30_speed025": (0.25, [[30, 0, 0, 0, 0, 0]]),
     "j1_30_speed050": (0.5, [[30, 0, 0, 0, 0, 0]]),
@@ -59,7 +61,7 @@ TESTS = {
 
 
 def log_until_stopped(robot, t0: float, rows: list) -> None:
-    """Samples the configuration until the motion stops, plus SETTLE.
+    """Sample the configuration until the motion stops, plus SETTLE.
 
     Samples every SAMPLE_DT, or as fast as get_q allows.
 
@@ -81,7 +83,7 @@ def log_until_stopped(robot, t0: float, rows: list) -> None:
 
 
 def run_test(robot, speed: float, offsets: list) -> np.ndarray:
-    """Runs one test from q_home and back, logging the motion.
+    """Run one test from q_home and back, logging the motion.
 
     Args:
         robot: CRS93 or CRS93Sim, standing in q_home.
@@ -103,7 +105,7 @@ def run_test(robot, speed: float, offsets: list) -> np.ndarray:
 
 
 def summarize(log: np.ndarray) -> dict:
-    """Summarizes a test log.
+    """Summarize a test log.
 
     Args:
         log: Rows [t, q1..q6, get_q duration] from run_test.
@@ -129,7 +131,7 @@ def summarize(log: np.ndarray) -> dict:
 
 
 def save_test(out: Path, name: str, log: np.ndarray) -> dict:
-    """Writes the CSV of a test and prints its summary.
+    """Write the CSV of a test and print its summary.
 
     Args:
         out: Output directory.
@@ -151,7 +153,7 @@ def save_test(out: Path, name: str, log: np.ndarray) -> dict:
 
 
 def open_robot(real: bool):
-    """The real CRS93 or an in-process CRS93Sim (not initialized yet)."""
+    """Open the real CRS93 (if @real) or an in-process CRS93Sim (not initialized yet)."""
     if real:
         from ctu_crs import CRS93
         return CRS93()
@@ -160,14 +162,18 @@ def open_robot(real: bool):
 
 
 def require_q_home(robot) -> None:
-    """Refuses (SystemExit) unless the robot stands in q_home (within 2 deg)."""
+    """Check that the robot stands in q_home (within 2 deg).
+
+    Raises:
+        SystemExit: It does not.
+    """
     if not np.allclose(robot.get_q(), robot.q_home, atol=np.deg2rad(2)):
         raise SystemExit(f"the robot is not in q_home (q [deg] = "
                          f"{np.rad2deg(robot.get_q()).round(1)}); move it there first")
 
 
 def main() -> None:
-    """Runs the selected tests on the real robot or the simulation."""
+    """Run the selected tests on the real robot or the simulator."""
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawTextHelpFormatter)
     parser.add_argument("--real", action="store_true",

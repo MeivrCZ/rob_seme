@@ -1,6 +1,7 @@
-"""The approach: from q_home to the waiting pose, clear of the turning task (user design, 2026-11-26).
+"""The approach: from q_home to the waiting pose, clear of the turning task.
 
-The approach (q_home -> the waiting pose at checkpoint 0) must stay clear of the
+Phase 2 (planning): every plan found by the backward planner needs this approach
+(planning.spinning), or it does not count. The approach (q_home -> the waiting pose at checkpoint 0) must stay clear of the
 task whatever its angle. The cell walls and the camera bar are out of reach in any
 configuration and the move from q_home to the task does not come near the table, so
 only the task counts: each of its parts (turntable, base with the puzzle's foot,
@@ -24,11 +25,13 @@ from planning.moves import SLACK, check_moves
 from planning.soft_collision import SoftScene
 from planning.wire import wire_path
 
+# The rings: (name, prefixes of the obstacle boxes in it); () is the turntable itself.
 APPROACH_RING_GROUPS = (
     ("turntable", ()), ("base", ("base", "puzzle_foot")),  # the foot sits in the base
     ("stem", ("puzzle_stem",)),
     ("vertical run and jog", ("puzzle_vertical_run", "puzzle_jog")),
     ("bend", ("puzzle_bend",)), ("top bar", ("puzzle_top_bar",)))
+# Directions of a pre-pre-entry pose from the ring at checkpoint 0 (pre_pre_directions).
 PRE_PRE_DIRECTIONS = ("toward the robot", "outward", "up", "outward and up", "back",
                       "back and up", "toward the robot and up")
 APPROACH_MIN_GAP = 0.003  # m, the approach need not squeeze: a smaller ring gap is blocked
@@ -37,21 +40,36 @@ APPROACH_LAST_MAX = np.deg2rad(40.0)  # rad, longest last move (pre-pre-entry ->
 # around the waiting pose's own, roll about the ring axis x tilt about two horizontals.
 PRE_PRE_ROLLS = np.deg2rad(np.arange(0.0, 360.0, 30.0))
 PRE_PRE_TILTS = np.deg2rad([-25.0, 0.0, 25.0])
-PRE_PRE_DISTANCES = (0.05, 0.10, 0.15)  # m
+PRE_PRE_DISTANCES = (0.05, 0.10, 0.15)  # m, how far a pre-pre-entry pose is from the ring
 APPROACH_SELF_STEP = np.deg2rad(5.0)  # rad, self-collision samples along an approach move
-_SIGNS = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)])
+_SIGNS = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)])  # box corners
 
 
 def _corners(boxes) -> np.ndarray:
-    """(n, 8, 3) corners of soft boxes."""
+    """Returns the corners (n, 8, 3) [m] of soft boxes (soft_collision.Boxes)."""
     return boxes.c[:, None] + np.einsum("nij,nkj->nki", boxes.R, _SIGNS[None] * boxes.h[:, None])
 
 
 class ApproachRings:
-    """The rings the task's parts sweep about the turntable axis (see above)."""
+    """The rings the task's parts sweep about the turntable axis (see the module docstring).
+
+    Attributes:
+        scene: The soft model of the scene.
+        axis: The turntable axis, (x, y) in the robot frame [m].
+        names: The rings' names (APPROACH_RING_GROUPS).
+        r_in, r_out: Inner and outer radius of each ring [m].
+        z0, z1: Lowest and highest point of each ring [m].
+        leaves: The arm's leaf boxes (indices into the scene's arm boxes).
+        margin: The scene's margin of the arm against the task [m].
+    """
 
     def __init__(self, scene: SoftScene) -> None:
-        """Measures the rings of the scene's task parts about the turntable axis."""
+        """Measures the rings of the scene's task parts about the turntable axis.
+
+        Args:
+            scene: The soft model of the scene (its obstacles posed at angle 0;
+                the rings do not depend on the angle).
+        """
         self.scene = scene
         axis = np.asarray(scene.model.axis_xy, float)
         self.axis = axis
@@ -78,8 +96,15 @@ class ApproachRings:
         self.margin = scene.margin
 
     def clearance(self, q: np.ndarray) -> tuple[float, str]:
-        """Least gap [m] (margin subtracted, a lower bound) of the arm to the rings and
-        the ring; <= 0: too close."""
+        """Measures the arm's least gap to the rings.
+
+        Args:
+            q: Configuration [rad].
+
+        Returns:
+            The gap [m] (margin subtracted, a lower bound; <= 0: too close) and the
+            name of the ring.
+        """
         arm = self.scene.arm_boxes(q)
         sub = type(arm)(arm.c[self.leaves], arm.R[self.leaves], arm.h[self.leaves])
         cs = _corners(sub)  # (n, 8, 3)
@@ -96,8 +121,17 @@ class ApproachRings:
         return float(gaps[a, b]), self.names[b]
 
     def move_free(self, a: np.ndarray, b: np.ndarray) -> tuple[bool, float]:
-        """Whether the straight joint move a -> b stays clear of the rings (continuous:
-        the next sample is no further than the gap allows), and its least gap."""
+        """Checks the straight joint move a -> b against the rings, continuously.
+
+        The next sample is no further than the gap allows (the lever arms bound how
+        far any arm point moves).
+
+        Args:
+            a, b: Configurations [rad].
+
+        Returns:
+            Whether the move keeps more than APPROACH_MIN_GAP, and its least gap [m].
+        """
         a, b = np.asarray(a, float), np.asarray(b, float)
         dq = np.abs(b - a)
         u, least = 0.0, np.inf
@@ -113,7 +147,16 @@ class ApproachRings:
             u += gap / (SLACK * max(reach, 1e-9))
 
     def self_free(self, a: np.ndarray, b: np.ndarray, theta: float = 0.0) -> bool:
-        """The arm against itself along a -> b, every APPROACH_SELF_STEP."""
+        """Checks the arm against itself along a -> b, every APPROACH_SELF_STEP.
+
+        Args:
+            a, b: Configurations [rad].
+            theta: Turntable angle [rad] (the scene's query needs one; the self
+                gap does not depend on it).
+
+        Returns:
+            Whether no sample has the arm touching itself.
+        """
         a, b = np.asarray(a, float), np.asarray(b, float)
         n = max(1, int(np.ceil(np.abs(b - a).max() / APPROACH_SELF_STEP)))
         return all(self.scene.clearance(a + (b - a) * (k / n), theta).self_gap > 0
@@ -123,14 +166,26 @@ class ApproachRings:
 def plan_approach(kin, scene: SoftScene, model: TurntableModel, theta: float, timing,
                   q_from: np.ndarray, q0: np.ndarray, entry: float
                   ) -> tuple[list[np.ndarray] | None, str]:
-    """Moves from q_from to checkpoint 0's configuration q0, clear of the turning task
-    (see above: rings for the long move, the full swept volume for the last few cm).
+    """Plans the moves from q_from to checkpoint 0's configuration q0, clear of the turning task.
 
-    Tried in order: one direct joint move (against the rings); then through a
-    pre-pre-entry pose: the ring as at checkpoint 0 moved outward from the turntable
-    axis, up, outward and up, back along the wire, or back and up (PRE_PRE_DISTANCES),
-    the IK solution closest to q0, outside the rings; home -> it checked against the
-    rings, it -> q0 against the full swept volume.
+    The rings check the long move, the full swept volume the last few cm. Tried in
+    order: one direct joint move (against the rings); then through a pre-pre-entry
+    pose: the ring as at checkpoint 0 moved toward the robot, outward from the
+    turntable axis, up, back along the wire, or combinations (PRE_PRE_DIRECTIONS,
+    PRE_PRE_DISTANCES away), the IK solution closest to q0, outside the rings. These
+    are tried in order of their last move's length; home -> it is checked against
+    the rings, it -> q0 against the full swept volume.
+
+    Args:
+        kin: The robot's kinematics (ctu_crs.CRS93: fk, ik, in_limits).
+        scene: The soft model of the scene (the rings are cached on it).
+        model: The perceived turntable model.
+        theta: Turntable angle at the start [rad] (for the self checks and the
+            direction back along the wire).
+        timing: The robot's timing model (execution.timing.RobotTiming).
+        q_from: Where the approach starts (q_home) [rad].
+        q0: The waiting pose (checkpoint 0) [rad].
+        entry: Where the path starts before the open end [m].
 
     Returns:
         The configurations from q_from to q0 (None if nothing works) and how.
@@ -162,7 +217,17 @@ def plan_approach(kin, scene: SoftScene, model: TurntableModel, theta: float, ti
 
 
 def swept_clearance(scene: SoftScene, timing, theta: float, qs: list[np.ndarray]) -> float | None:
-    """Least clearance of the moves through qs (scene and swept volume), None if any hits."""
+    """Checks the moves through qs against the scene and the swept volume.
+
+    Args:
+        scene: The soft model of the scene.
+        timing: The robot's timing model.
+        theta: Turntable angle [rad] (held fixed).
+        qs: The configurations [rad].
+
+    Returns:
+        The least clearance [m], or None if any move hits.
+    """
     checks = check_moves(scene, lambda t: theta, 0.0, timing, np.array(qs),
                          np.zeros(len(qs), int), swept=True)[0]
     return None if any(c.hits for c in checks) else min(c.clearance for c in checks)
@@ -170,8 +235,20 @@ def swept_clearance(scene: SoftScene, timing, theta: float, qs: list[np.ndarray]
 
 def pre_pre_directions(model: TurntableModel, rings: ApproachRings, p: np.ndarray,
                        theta: float, entry: float) -> dict[str, np.ndarray]:
-    """The directions a pre-pre-entry pose may lie in from the ring centre p: up, back
-    along the wire, outward from the turntable axis, toward the robot (and combinations)."""
+    """Lists the directions a pre-pre-entry pose may lie in from the ring centre p.
+
+    Args:
+        model: The perceived turntable model.
+        rings: The task's rings (their axis).
+        p: The ring centre at checkpoint 0, robot frame [m].
+        theta: Turntable angle [rad].
+        entry: Where the path starts before the open end [m].
+
+    Returns:
+        By name (PRE_PRE_DIRECTIONS): up, back along the wire, outward from the
+        turntable axis, toward the robot, and combinations (not unit length);
+        outward and toward the robot are left out when undefined.
+    """
     outward = np.append(p[:2] - rings.axis, 0.0)
     outward = outward / np.linalg.norm(outward) if np.linalg.norm(outward) > 1e-6 else None
     back = -model.checkpoint_T(wire_path(0, entry), 0, theta)[:3, 2]  # against the travel
@@ -188,8 +265,19 @@ def pre_pre_directions(model: TurntableModel, rings: ApproachRings, p: np.ndarra
 
 def pre_pre_candidates(kin, rings: ApproachRings, ring: np.ndarray, q0: np.ndarray,
                        directions: dict[str, np.ndarray]) -> list[tuple]:
-    """The pre-pre-entry poses (in PRE_PRE_DIRECTIONS order, PRE_PRE_DISTANCES away) with
-    a short last move and outside the rings: [(last move [rad], name, distance, q)]."""
+    """Finds the pre-pre-entry poses with a short last move and outside the rings.
+
+    Args:
+        kin: The robot's kinematics.
+        rings: The task's rings.
+        ring: The ring's pose at checkpoint 0 (hoop_center), robot frame.
+        q0: The waiting pose [rad].
+        directions: pre_pre_directions' result.
+
+    Returns:
+        [(last move [rad, largest joint change], name, distance [m], q)], in
+        PRE_PRE_DIRECTIONS order and PRE_PRE_DISTANCES order.
+    """
     flange_of_ring = np.linalg.inv(ring_in_flange())
     p = ring[:3, 3]
     out = []
@@ -210,8 +298,21 @@ def pre_pre_candidates(kin, rings: ApproachRings, ring: np.ndarray, q0: np.ndarr
 
 def ik_ring_position(kin, R0: np.ndarray, q0: np.ndarray, flange_of_ring: np.ndarray,
                      position: np.ndarray):
-    """In-limits IK closest to q0 putting the ring centre at position, the ring's
-    orientation free around R0 (the waiting pose's; see PRE_PRE_ROLLS / _TILTS)."""
+    """Finds the in-limits IK closest to q0 that puts the ring centre at position.
+
+    The ring's orientation is free around R0: every roll in PRE_PRE_ROLLS and tilt
+    in PRE_PRE_TILTS (about two horizontal axes).
+
+    Args:
+        kin: The robot's kinematics.
+        R0: The waiting pose's ring orientation, robot frame.
+        q0: The waiting pose [rad].
+        flange_of_ring: The flange in the ring frame (inverse of ring_in_flange()).
+        position: The ring centre, robot frame [m].
+
+    Returns:
+        The configuration [rad], or None if no IK solution is within the limits.
+    """
     best, best_d = None, np.inf
     for ta in PRE_PRE_TILTS:
         for tb in PRE_PRE_TILTS:

@@ -1,4 +1,4 @@
-"""Builds the reachability map of puzzle D's checkpoints (user, 2026-11-26).
+"""Offline tool: build the reachability map of puzzle D's checkpoints (used by phase-2 planning).
 
 Whether a checkpoint can be reached depends only on where the puzzle stands relative
 to the robot: turning everything about the robot's base axis changes only joint 1
@@ -15,9 +15,15 @@ for a base centred on the axis (only the arm against the turntable is approximat
 Static: the puzzle's pose decides it. At most MAX_CLEARANCE_CHECKS collision checks per
 cell (in-room poses that all collide beyond that: counted unreachable).
 
-    uv run python final/tools/build_reachability_map.py [--workers 6]
+Usage:
+    From the repo root::
 
-Writes data/reachability_map.npz (loaded by planning.reachability).
+        uv run final/tools/build_reachability_map.py [--workers 6]
+
+    Computes the map row by row (one rho per task) in a pool of --workers processes
+    and writes final/data/reachability_map.npz (`common.paths.REACHABILITY_MAP`,
+    loaded by `planning.reachability`): reachable[checkpoint, rho, psi] with the
+    grids and the margins used.
 """
 from __future__ import annotations
 
@@ -33,20 +39,28 @@ if __package__ in (None, ""):  # run as a file: final/ on the import path (its p
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import paths  # noqa: E402
 
-RHO = np.round(np.arange(0.30, 0.75 + 1e-9, 0.01), 4)  # m
-PSI = np.deg2rad(np.arange(-180.0, 180.0, 10.0))  # rad
-ENTRY, BEND_POINTS = 0.015, 3
-HOOP_MARGIN = 0.006  # m
-JOINT_MARGIN = np.deg2rad(5.5)
-TILTS = np.deg2rad([0.0, 20.0, 40.0])
-DIRECTION_STEP = np.deg2rad(45.0)
-ROLL_STEP = np.deg2rad(30.0)
-MAX_CLEARANCE_CHECKS = 60
+RHO = np.round(np.arange(0.30, 0.75 + 1e-9, 0.01), 4)  # [m] puzzle distances from the base axis
+PSI = np.deg2rad(np.arange(-180.0, 180.0, 10.0))  # [rad] puzzle headings
+ENTRY, BEND_POINTS = 0.015, 3  # [m], count: the checkpoints' wire_path arguments
+HOOP_MARGIN = 0.006  # [m] hoop-puzzle margin of the soft collision model
+JOINT_MARGIN = np.deg2rad(5.5)  # [rad] kept from each joint limit
+TILTS = np.deg2rad([0.0, 20.0, 40.0])  # [rad] ring tilts of the reduced orientation grid
+DIRECTION_STEP = np.deg2rad(45.0)  # [rad] step of the tilt direction
+ROLL_STEP = np.deg2rad(30.0)  # [rad] step of the roll
+MAX_CLEARANCE_CHECKS = 60  # collision checks per cell before it counts as unreachable
 OUT = paths.REACHABILITY_MAP
 
 
 def cell_model(rho: float, psi: float):
-    """A turntable model whose puzzle origin is at (rho, 0) with heading psi (at angle 0)."""
+    """Build a stopped turntable model whose puzzle origin is at (rho, 0) with heading psi.
+
+    Args:
+        rho: Distance of the puzzle frame's origin from the robot's base axis [m].
+        psi: The puzzle's heading against the line from the robot to it [rad].
+
+    Returns:
+        The model (base centred on the axis, omega 0), evaluated at angle 0.
+    """
     from common.contracts import TurntableModel
     zero = np.zeros(2)
     m0 = TurntableModel(axis_xy=zero, base_offset=zero, base_yaw=0.0, direction=1, omega=0.0)
@@ -59,7 +73,14 @@ def cell_model(rho: float, psi: float):
 
 
 def row(i_rho: int) -> np.ndarray:
-    """reachable[k, i_psi] for one rho."""
+    """Compute one row of the map (runs in a worker process).
+
+    Args:
+        i_rho: Index into RHO.
+
+    Returns:
+        reachable[k, i_psi] for every checkpoint k and heading.
+    """
     from ctu_crs import CRS93
     from planning.soft_collision import SoftScene
     from planning.wire import wire_path
@@ -88,7 +109,7 @@ def _reachable(kin, scene, F: np.ndarray, orients: list[tuple[float, float, floa
     Args:
         kin: The ctu_crs CRS93 (IK).
         scene: The soft collision scene with the puzzle at its pose.
-        F: The checkpoint frame, robot frame.
+        F: The checkpoint frame (4x4) in the robot frame.
         orients: The orientation grid (side B leads).
 
     Returns:
@@ -111,10 +132,10 @@ def _reachable(kin, scene, F: np.ndarray, orients: list[tuple[float, float, floa
 
 
 def main() -> None:
-    """Computes the map row by row in a process pool and writes it."""
+    """Compute the map row by row in a process pool and write it."""
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--workers", type=int, default=6, help="worker processes (default 6)")
     args = ap.parse_args()
     t0 = time.monotonic()
     with multiprocessing.get_context("spawn").Pool(args.workers) as pool:

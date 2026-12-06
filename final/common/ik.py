@@ -1,9 +1,11 @@
-"""IK helpers for planning CRS93 flange poses.
+"""IK helpers for CRS93 flange poses, shared by planning and execution.
 
 The analytical IK is provided by ``ctu_crs.CRS93.ik``. This module expands
 wrist-angle wraps within the robot's joint limits, refines solutions near the
-wrist singularity when a previous configuration is available, and selects a
-continuous solution along a target sequence.
+wrist singularity when a previous configuration is available (damped least
+squares on a finite-difference Jacobian), and selects a continuous solution
+along a target sequence. Pose errors are 6-vectors: translation [m], then the
+rotation vector [rad].
 """
 
 from __future__ import annotations
@@ -14,8 +16,10 @@ from typing import Protocol
 import numpy as np
 from numpy.typing import ArrayLike
 
-WRIST_JOINTS = (3, 4, 5)
+WRIST_JOINTS = (3, 4, 5)  # indices of q4, q5, q6 (the wrist), whose angles may wrap by 2 pi
 TWO_PI = 2.0 * np.pi
+# rad, |q5| below this counts as near the wrist singularity, where the analytical
+# IK fixes q4 = 0 and the numerical refinement is tried as well.
 SINGULARITY_TOL = np.deg2rad(3.0)
 
 
@@ -26,20 +30,20 @@ class CRS93Kinematics(Protocol):
     q_max: ArrayLike
 
     def ik(self, pose: np.ndarray) -> list[np.ndarray]:
-        """Analytical IK: the configurations reaching a flange pose."""
+        """Return the configurations [rad] reaching a flange pose (analytical IK)."""
         ...
 
     def fk(self, q: ArrayLike) -> np.ndarray:
-        """Flange pose (4x4) of a configuration."""
+        """Return the flange pose (4x4) of a configuration q [rad]."""
         ...
 
     def in_limits(self, q: ArrayLike) -> bool:
-        """Whether a configuration lies within the joint limits."""
+        """Return whether a configuration q [rad] lies within the joint limits."""
         ...
 
 
 def _validate_pose(pose: ArrayLike) -> np.ndarray:
-    """A pose as a finite 4x4 float array (ValueError otherwise)."""
+    """Return a pose as a finite 4x4 float array (ValueError otherwise)."""
     T = np.asarray(pose, dtype=float)
     if T.shape != (4, 4) or not np.all(np.isfinite(T)):
         raise ValueError("pose must be a finite 4x4 homogeneous transform")
@@ -47,7 +51,7 @@ def _validate_pose(pose: ArrayLike) -> np.ndarray:
 
 
 def _validate_configuration(q: ArrayLike, name: str) -> np.ndarray:
-    """A configuration as a finite 1D float array (ValueError naming @name otherwise)."""
+    """Return a configuration as a finite 1D float array (ValueError naming ``name`` otherwise)."""
     configuration = np.asarray(q, dtype=float)
     if configuration.ndim != 1 or not np.all(np.isfinite(configuration)):
         raise ValueError(f"{name} must be a finite one-dimensional configuration")
@@ -55,14 +59,19 @@ def _validate_configuration(q: ArrayLike, name: str) -> np.ndarray:
 
 
 def _skew_part(R: np.ndarray) -> np.ndarray:
-    """The vector of R - R^T: (R32 - R23, R13 - R31, R21 - R12)."""
+    """Return the vector of R - R^T: (R32 - R23, R13 - R31, R21 - R12)."""
     return np.array([R[2, 1] - R[1, 2],
                      R[0, 2] - R[2, 0],
                      R[1, 0] - R[0, 1]])
 
 
 def _axis_near_pi(R: np.ndarray, angle: float) -> np.ndarray:
-    """Rotation vector of a rotation by (nearly) pi, from the diagonal of R."""
+    """Return the rotation vector of a rotation by (nearly) pi, from the diagonal of R.
+
+    Args:
+        R: The 3x3 rotation matrix.
+        angle: Its rotation angle [rad] (close to pi).
+    """
     axis = np.sqrt(np.maximum((np.diag(R) + 1.0) / 2.0, 0.0))
     index = int(np.argmax(axis))
     for other in range(3):
@@ -76,7 +85,7 @@ def _axis_near_pi(R: np.ndarray, angle: float) -> np.ndarray:
 
 
 def so3_log(R: np.ndarray) -> np.ndarray:
-    """Return the rotation vector for a rotation matrix."""
+    """Return the rotation vector [rad] of a 3x3 rotation matrix R."""
     cosine = np.clip((np.trace(R) - 1.0) / 2.0, -1.0, 1.0)
     angle = np.arccos(cosine)
     if angle < 1e-9:
@@ -87,7 +96,16 @@ def so3_log(R: np.ndarray) -> np.ndarray:
 
 
 def pose_error(current: np.ndarray, desired: np.ndarray) -> np.ndarray:
-    """Six-dimensional pose error: translation [m], then rotation [rad]."""
+    """Return the six-dimensional pose error from ``current`` to ``desired``.
+
+    Args:
+        current: The current 4x4 pose.
+        desired: The desired 4x4 pose.
+
+    Returns:
+        Shape (6,): the translation difference [m], then the rotation vector of
+        desired R @ current R^T [rad] (in the base frame).
+    """
     return np.concatenate((
         desired[:3, 3] - current[:3, 3],
         so3_log(desired[:3, :3] @ current[:3, :3].T),
@@ -102,7 +120,19 @@ def jacobian_finite_forward_differences(
     """Compute the CRS93 flange Jacobian with finite forward differences.
 
     Each joint is perturbed only in the positive direction, using
-    (fk(q + delta e_i) - fk(q)) / delta. This form is used by numerical IK.
+    (fk(q + delta e_i) - fk(q)) / delta (the difference as a pose_error). This form
+    is used by numerical IK.
+
+    Args:
+        robot: The kinematics (fk).
+        q: The configuration [rad].
+        delta: The joint perturbation [rad].
+
+    Returns:
+        The 6 x n Jacobian: rows translation [m/rad], then rotation [rad/rad].
+
+    Raises:
+        ValueError: q is not a finite 1D configuration or delta is not positive.
     """
     configuration = _validate_configuration(q, "q")
     if delta <= 0.0:
@@ -125,7 +155,24 @@ def ik_numerical(
     acceptable_err: float = 1e-7,
     damping: float = 1e-4,
 ) -> tuple[np.ndarray, bool]:
-    """Refine a nearby IK solution by damped least squares and line search."""
+    """Refine a nearby IK solution by damped least squares and line search.
+
+    Args:
+        robot: The kinematics (fk).
+        target: The desired 4x4 flange pose.
+        q_init: The seed configuration [rad].
+        max_iterations: The most damped least-squares steps.
+        acceptable_err: The pose error norm counted as converged (m and rad mixed).
+        damping: The damping added to J J^T.
+
+    Returns:
+        ``(q, converged)``: the last configuration [rad] and whether its pose error
+        is within ``acceptable_err``; it stops early (not converged) when no step
+        length reduces the error.
+
+    Raises:
+        ValueError: An invalid target, seed, iteration count, tolerance or damping.
+    """
     desired = _validate_pose(target)
     q = _validate_configuration(q_init, "q_init").copy()
     if max_iterations < 1 or acceptable_err <= 0.0 or damping < 0.0:
@@ -148,7 +195,7 @@ def ik_numerical(
 
 def _damped_step(robot: CRS93Kinematics, q: np.ndarray, error: np.ndarray,
                  damping: float) -> np.ndarray:
-    """Damped least-squares joint step that reduces a pose error."""
+    """Return the damped least-squares joint step J^T (J J^T + damping I)^-1 error."""
     jacobian = jacobian_finite_forward_differences(robot, q)
     return jacobian.T @ np.linalg.solve(
         jacobian @ jacobian.T + damping * np.eye(6), error
@@ -157,7 +204,10 @@ def _damped_step(robot: CRS93Kinematics, q: np.ndarray, error: np.ndarray,
 
 def _line_search(robot: CRS93Kinematics, q: np.ndarray, step: np.ndarray,
                  desired: np.ndarray, old_error: float) -> np.ndarray | None:
-    """First of q + step, q + step / 2, ... (down to 1e-6) with a smaller error; None if none."""
+    """Return the first of q + step, q + step / 2, ... with a smaller pose error.
+
+    The step scale halves down to 1e-6; None if no scale improves on ``old_error``.
+    """
     scale = 1.0
     while scale >= 1e-6:
         candidate = q + scale * step
@@ -172,7 +222,11 @@ def _wrist_variants(
     robot: CRS93Kinematics,
     q: ArrayLike,
 ) -> list[np.ndarray]:
-    """Return all +/-2pi wrist variants lying within the joint limits."""
+    """Return all +/-2 pi wrist variants of q lying within the joint limits.
+
+    Raises:
+        ValueError: The shapes of q and the joint limits do not match.
+    """
     solution = np.asarray(q, dtype=float)
     q_min = np.asarray(robot.q_min, dtype=float)
     q_max = np.asarray(robot.q_max, dtype=float)
@@ -195,14 +249,14 @@ def _wrist_variants(
 
 
 def _append_unique(solutions: list[np.ndarray], candidate: np.ndarray) -> None:
-    """Appends a configuration unless an equal one (1e-8) is already there."""
+    """Append a configuration unless an equal one (1e-8) is already there."""
     if not any(np.allclose(candidate, existing, atol=1e-8, rtol=0.0)
                for existing in solutions):
         solutions.append(candidate)
 
 
 def _matches_pose(robot: CRS93Kinematics, q: np.ndarray, target: np.ndarray) -> bool:
-    """Whether fk(q) equals the target within 1e-6 (m and rad)."""
+    """Return whether fk(q) equals the target within 1e-6 (m and rad)."""
     error = pose_error(robot.fk(q), target)
     return bool(np.linalg.norm(error[:3]) <= 1e-6
                 and np.linalg.norm(error[3:]) <= 1e-6)
@@ -221,6 +275,18 @@ def all_solutions(
     supplied, numerical IK is additionally seeded with each analytical
     position branch and the previous wrist configuration to preserve a
     continuous branch through the singularity.
+
+    Args:
+        robot: The kinematics (ik, fk, in_limits, q_min, q_max).
+        target: The desired 4x4 flange pose.
+        q_previous: The previous configuration [rad], or None.
+        singularity_tol: |q5| [rad] below which the numerical refinement runs.
+
+    Returns:
+        The distinct solutions [rad], sorted lexicographically.
+
+    Raises:
+        ValueError: An invalid target, q_previous, tolerance or IK result shape.
     """
     desired = _validate_pose(target)
     if singularity_tol < 0.0:
@@ -247,7 +313,7 @@ def all_solutions(
 
 def _validate_previous(robot: CRS93Kinematics, q_previous: ArrayLike | None
                        ) -> np.ndarray | None:
-    """The previous configuration as a float array (None stays None); ValueError if invalid."""
+    """Return the previous configuration as a float array (None stays None); ValueError if invalid."""
     if q_previous is None:
         return None
     previous = np.asarray(q_previous, dtype=float)
@@ -261,7 +327,11 @@ def _validate_previous(robot: CRS93Kinematics, q_previous: ArrayLike | None
 def _refine_near_singularity(robot: CRS93Kinematics, desired: np.ndarray,
                              candidate: np.ndarray, previous: np.ndarray | None
                              ) -> tuple[np.ndarray, bool]:
-    """Numerical IK seeded with an analytical branch and the previous wrist joints."""
+    """Run numerical IK seeded with an analytical branch and the previous wrist joints.
+
+    Returns:
+        ``(q, converged)`` as from ik_numerical.
+    """
     seed = candidate.copy()
     if previous is not None:
         seed[list(WRIST_JOINTS)] = previous[list(WRIST_JOINTS)]
@@ -270,7 +340,7 @@ def _refine_near_singularity(robot: CRS93Kinematics, desired: np.ndarray,
 
 def _append_wrist_variants(robot: CRS93Kinematics, solutions: list[np.ndarray],
                            q: np.ndarray) -> None:
-    """Appends the in-limit wrist-wrap variants of q not yet in solutions."""
+    """Append the in-limit wrist-wrap variants of q not yet in solutions."""
     for variant in _wrist_variants(robot, q):
         _append_unique(solutions, variant)
 
@@ -283,7 +353,17 @@ def select_continuous_branch(
 
     Wrist wraps must be expanded with ``all_solutions`` first; minimizing
     ordinary joint-space distance then follows the nearest equivalent branch.
-    Returns ``None`` if there are no IK solutions.
+
+    Args:
+        solutions: The candidate configurations [rad].
+        q_previous: The previous configuration [rad].
+
+    Returns:
+        A copy of the nearest solution (Euclidean joint distance), or None if there
+        are no IK solutions.
+
+    Raises:
+        ValueError: A solution has the wrong shape or is not finite.
     """
     previous = _validate_configuration(q_previous, "q_previous")
     if not solutions:
@@ -302,7 +382,17 @@ def continue_ik(
     q_previous: ArrayLike,
     singularity_tol: float = SINGULARITY_TOL,
 ) -> np.ndarray | None:
-    """Solve a target and return the solution continuing the previous branch."""
+    """Solve a target and return the solution continuing the previous branch.
+
+    Args:
+        robot: The kinematics.
+        target: The desired 4x4 flange pose.
+        q_previous: The previous configuration [rad].
+        singularity_tol: |q5| [rad] below which the numerical refinement runs.
+
+    Returns:
+        The solution nearest q_previous [rad], or None if there is none.
+    """
     solutions = all_solutions(
         robot, target, q_previous=q_previous, singularity_tol=singularity_tol
     )
