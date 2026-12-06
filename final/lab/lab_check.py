@@ -73,6 +73,9 @@ import numpy as np
 
 if __package__ in (None, ""):  # run as a file: final/ on the import path (its packages)
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from common.fitted import enable_from_argv  # noqa: E402
+
+enable_from_argv()  # --fitted: before anything reads common.cell
 from common import paths  # noqa: E402
 
 OUT = paths.LAB_RESULTS
@@ -1647,6 +1650,8 @@ def main() -> None:
     ap.add_argument("--run", help="waitpose: the run_solver folder (or its name under "
                     "results/runs) whose waiting pose to check")
     ap.add_argument("--sim", action="store_true", help="against the standalone simulator")
+    ap.add_argument("--fitted", action="store_true", help="the corrections fitted to the lab's "
+                    "checks (common/fitted.py: the table 9.4 mm higher)")
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--calibration", type=Path, help="camera calibration JSON (default: the "
                     "newest real one; calibrate: the one whose image places the points)")
@@ -1661,6 +1666,9 @@ def main() -> None:
     log = Log(folder)
     where = "no robot" if args.check == "dims" else "simulator" if args.sim else "REAL ROBOT"
     log(f"lab check '{args.check}' ({where}); results in {folder}")
+    if args.fitted:
+        from common.cell import TABLE_Z
+        log(f"--fitted: the lab-fitted corrections on (TABLE_Z {1000 * TABLE_Z:.1f} mm)")
     result = CHECKS[args.check](args, log)
     (folder / "summary.json").write_text(json.dumps(result, indent=2, default=float))
 

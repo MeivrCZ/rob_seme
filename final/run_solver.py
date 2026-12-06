@@ -28,6 +28,7 @@ Usage (from the repo root; the viewer runs on http://localhost:8080):
     uv run final/run_solver.py --stop-after 2      # only perception + planning
     uv run final/run_solver.py --hold              # keep the viewer open at the end
     uv run final/run_solver.py --real --calibration final/data/calibration/<file>.json
+    uv run final/run_solver.py --real --fitted ...  # with the lab-fitted corrections
 
 Each run writes its log, the camera frames and a summary.json to
 final/results/runs/<time>/.
@@ -48,6 +49,9 @@ from pathlib import Path  # noqa: E402
 import numpy as np  # noqa: E402
 from ctu_crs import CRS93  # noqa: E402
 
+from common.fitted import enable_from_argv  # noqa: E402  (final/ is this file's folder)
+
+enable_from_argv()  # --fitted: before anything reads common.cell
 from common import paths  # noqa: E402  (final/ is this file's folder: on the import path)
 from common.attempt import PERCEPTION_SPAN, RUN_LIMIT  # noqa: E402
 from common.cell import WORK_AREA_XY  # noqa: E402
@@ -91,6 +95,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--hold", action="store_true", help="keep the viewer open at the end")
     parser.add_argument("--real", action="store_true", help="the real robot")
+    parser.add_argument("--fitted", action="store_true",
+                        help="the corrections fitted to the lab's checks (common/fitted.py: "
+                             "the table 9.4 mm higher)")
     args = parser.parse_args()
     if args.real and args.calibration is None:
         parser.error("--real needs --calibration")
@@ -177,6 +184,9 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
     log = Log(out / "log.txt")
     summary: dict = {"args": {k: str(v) for k, v in vars(args).items()}}
+    if args.fitted:
+        from common.cell import TABLE_Z
+        log(f"--fitted: the lab-fitted corrections on (TABLE_Z {1000 * TABLE_Z:.1f} mm)")
     log(f"Run folder: {out}")
 
     sim = truth = None

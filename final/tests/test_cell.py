@@ -55,13 +55,12 @@ def test_robot_clear_of_cell(robot, q):
 
 
 def test_table_cuts_the_foot():
-    """The table cuts the robot's foot (the square bottom 50.8 mm of the base mesh, in a
-    cut-out of the table): 25 mm below its top, raised 9.4 mm to fit the lab's height
-    checks (cell.py, 2026-12-05)."""
+    """The table is 25 mm below the top of the robot's foot (the square bottom
+    50.8 mm of the base mesh), which sits in a cut-out of the table."""
     from common.cell import FOOT_TOP_Z
     base = load_urdf(MODELS / "crs93.urdf").collision_scene.dump(concatenate=True)
     assert base.bounds[0, 2] == pytest.approx(FOOT_TOP_Z - 0.0508, abs=1e-4)
-    assert TABLE_Z == pytest.approx(FOOT_TOP_Z - 0.025 + 0.0094)
+    assert TABLE_Z == pytest.approx(FOOT_TOP_Z - 0.025)
     assert FOOT_TOP_Z - 0.0508 < TABLE_Z < FOOT_TOP_Z
 
 
@@ -85,3 +84,18 @@ def test_camera_sees_about_the_work_area():
     assert x0 < x1  # image top (v = 0) is nearer to the robot
     size = np.array([x1 - x0, y1 - y0])
     assert np.allclose(size, np.ptp(WORK_AREA_XY, axis=1), rtol=0.1)
+
+
+def test_fitted_raises_the_table():
+    """--fitted (common/fitted.py): the table TABLE_RAISE higher, read at import."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    from common.fitted import TABLE_RAISE
+    code = "from common.cell import TABLE_Z; print(TABLE_Z)"
+    final = Path(__file__).resolve().parents[1]
+    env = dict(os.environ, CRS97_FITTED="1")
+    out = subprocess.run([sys.executable, "-c", code], cwd=final, env=env, capture_output=True,
+                         text=True, check=True).stdout
+    assert float(out) == pytest.approx(TABLE_Z + TABLE_RAISE)

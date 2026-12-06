@@ -18,20 +18,16 @@ from __future__ import annotations
 import numpy as np
 import trimesh
 
+from common.fitted import TABLE_RAISE, enabled as fitted_enabled
+
 # The (wooden) table is 25 mm below the top of the foot (where the screws go in).
 # The foot top is 50.8 mm above the base mesh bottom, which is 24.8 mm below the
 # ctu base frame; so the table is ~1 mm above the ctu base frame and the model's
 # foot reaches 26 mm below the table (it sits in a cut-out in the table).
 FOOT_TOP_Z = -0.0248 + 0.0508
-# From the foot alone the table would be at FOOT_TOP_Z - 0.025 = 1.0 mm (the lab, 2026-12-05:
-# 26 mm below the foot top, so ~0 mm). TABLE_Z is instead fitted to what the robot's
-# own ring measured against the task (2026-12-05), so that the task's heights in the
-# kinematics' frame match: the base checks (ring -> base plate top, 6 rounds, before
-# the drop) put the task 10.3-13.3 mm higher than the 1.0 mm table, the geometry check
-# (ring -> top bar, 4 stops, drop corrected) 5.6-7.4 mm; the mean, +9.4 mm (residuals
-# within +-4 mm, 2.6 mm RMS). It also absorbs the 3.3 mm the turntable + foam stack
-# measured taller than modelled. Camera calibrations keep their own table_z_m.
-TABLE_Z = FOOT_TOP_Z - 0.025 + 0.0094
+# With --fitted (common/fitted.py) the table is raised TABLE_RAISE (9.4 mm), fitted to
+# the lab's height checks of 2026-12-05. (Measured 2026-12-05: 26 mm below the foot top.)
+TABLE_Z = FOOT_TOP_Z - 0.025 + (TABLE_RAISE if fitted_enabled() else 0.0)
 # Front of the robot's round base (x max of the cone bottom, base mesh).
 ROBOT_FRONT_X = 0.099
 # Work area on the table [[x_min, x_max], [y_min, y_max]]: the part the camera sees,
