@@ -1,0 +1,2 @@
+lab check 'calibrate' (REAL ROBOT); results in /home/dvorapro/Desktop/semestralka/rob_seme/final/results/lab/20261205_143405_calibrate
+real robot at q_home

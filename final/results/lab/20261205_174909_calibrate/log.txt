@@ -1,0 +1,7 @@
+lab check 'calibrate' (REAL ROBOT); results in /home/dvorapro/Desktop/semestralka/rob_seme/final/results/lab/20261205_174909_calibrate
+real robot at q_home
+points placed with: /home/dvorapro/Desktop/semestralka/rob_seme/final/data/calibration/homography_20261205_143933.json
+  height 75 mm: 4 x 4 points over the image (ring 146 px in radius, margin 186 px)
+  height 130 mm: 4 x 4 points over the image (ring 153 px in radius, margin 193 px)
+  height 190 mm: 4 x 4 points over the image (ring 162 px in radius, margin 202 px)
+48 of 48 grid points reachable; the route q_home -> points -> q_home is free of the table and the cell (least soft clearance 58 mm)

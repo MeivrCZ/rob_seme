@@ -1,0 +1,34 @@
+lab check 'calibrate' (REAL ROBOT); results in /home/dvorapro/Desktop/semestralka/rob_seme/final/results/lab/20261205_143729_calibrate
+real robot at q_home
+27 of 27 grid points reachable; the route q_home -> points -> q_home is free of the table and the cell (least soft clearance 57 mm)
+  point  0: ring NOT found by the hole detector (; ring fit failed (ValueError))
+  point  1: ring at (324.0, 520.1) px (hole detector), centre [485.0, -150.1, 76.0] mm; the camera model predicts [323.6, 641.8] px
+  point  2: ring at (314.6, 925.1) px (hole detector), centre [580.0, -150.1, 76.0] mm; the camera model predicts [323.6, 1044.1] px
+  point  3: ring at (926.9, 946.8) px (hole detector), centre [580.0, -0.3, 76.0] mm; the camera model predicts [958.0, 1044.2] px
+  point  4: ring at (936.1, 539.0) px (hole detector), centre [485.0, -0.2, 76.0] mm; the camera model predicts [958.6, 641.8] px
+  point  5: ring NOT found by the hole detector (; ring fit failed (ValueError))
+  point  6: ring at (1564.3, 155.6) px (hole detector), centre [390.0, 149.9, 76.0] mm; the camera model predicts [1594.5, 239.6] px
+  point  7: ring at (1560.9, 552.0) px (hole detector), centre [485.0, 149.9, 75.9] mm; the camera model predicts [1594.5, 641.8] px
+  point  8: ring at (1552.0, 946.5) px (hole detector), centre [580.1, 149.8, 76.0] mm; the camera model predicts [1594.0, 1044.5] px
+  point  9: ring NOT found by the hole detector (; ring fit failed (ValueError))
+  point 10: ring at (310.0, 519.4) px (hole detector), centre [485.0, -150.1, 131.0] mm; the camera model predicts [292.4, 643.8] px
+  point 11: ring at (296.7, 938.7) px (hole detector), centre [579.9, -150.2, 131.0] mm; the camera model predicts [291.7, 1066.0] px
+  point 12: ring at (938.8, 957.3) px (hole detector), centre [580.0, 0.1, 131.0] mm; the camera model predicts [959.9, 1066.3] px
+  point 13: ring at (952.1, 533.6) px (hole detector), centre [485.0, -0.0, 131.0] mm; the camera model predicts [959.4, 644.0] px
+  point 14: ring NOT found by the hole detector (; ring fit failed (ValueError))
+  point 15: ring NOT found by the hole detector (; ring fit failed (ValueError))
+  point 16: ring at (1609.0, 546.0) px (hole detector), centre [485.0, 150.1, 131.0] mm; the camera model predicts [1626.7, 643.8] px
+  point 17: ring at (1589.1, 967.6) px (hole detector), centre [580.1, 149.7, 131.0] mm; the camera model predicts [1624.8, 1066.6] px
+  point 18: ring NOT found by the hole detector (; ring fit failed (ValueError))
+  point 19: ring at (284.8, 528.9) px (hole detector), centre [485.1, -149.8, 191.1] mm; the camera model predicts [255.5, 646.8] px
+  point 20: ring at (268.9, 968.9) px (hole detector), centre [580.0, -150.1, 191.0] mm; the camera model predicts [254.2, 1092.9] px
+  point 21: ring at (947.0, 986.7) px (hole detector), centre [580.0, -0.0, 191.0] mm; the camera model predicts [959.3, 1093.0] px
+  point 22: ring at (964.9, 540.1) px (hole detector), centre [485.0, 0.3, 191.0] mm; the camera model predicts [960.8, 646.5] px
+  point 23: ring NOT found by the hole detector (; ring fit failed (ValueError))
+  point 24: ring NOT found by the hole detector (; the blue-ring fit found it at (1681.0, 110.7) px, not used (--ring-fallback to use it))
+  point 25: ring at (1659.9, 553.0) px (hole detector), centre [485.1, 149.8, 191.1] mm; the camera model predicts [1663.6, 646.9] px
+  point 26: ring at (1636.7, 997.5) px (hole detector), centre [580.1, 149.7, 191.0] mm; the camera model predicts [1663.0, 1093.3] px
+
+calibration from 19 points: 11 inliers, rejected (RANSAC) [3, 6]; on 6 held-out points: 5.45 px RMS, 1.26 mm RMS in the table plane
+saved: /home/dvorapro/Desktop/semestralka/rob_seme/final/data/calibration/homography_20261205_143933.json
+use it: uv run final/run_solver.py --real --calibration /home/dvorapro/Desktop/semestralka/rob_seme/final/data/calibration/homography_20261205_143933.json

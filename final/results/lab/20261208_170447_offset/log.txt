@@ -1,0 +1,53 @@
+lab check 'offset' (REAL ROBOT); results in /home/dvorapro/Desktop/semestralka/rob_seme/final/results/lab/20261208_170447_offset
+--fitted: the lab-fitted corrections on (TABLE_Z 10.4 mm)
+TABLE_Z 10.4 mm (--fitted)
+real robot at q_home
+calibration: /home/dvorapro/Desktop/semestralka/rob_seme/final/data/calibration/homography_20261208_163532.json
+
+=== round 1 ===
+base from 5 images: (539.2, 27.9) mm, yaw -76.42 deg (markers [2, 2, 2, 2, 2], ids [1, 2]; spread 0.0 mm)
+route: q_home, 10 cm above, the ring flat over the base centre; least soft clearance 10.9 mm
+  at [12.7, -56.5, -90.7, 0.0, -32.8, 42.7] deg
+
+  the model says (mm), ring centred over the base:
+    near       27.9   (ring's outer edge -> base edge, on the side TOWARD the robot)
+    far        28.1   (ring's outer edge -> base edge, on the side AWAY from the robot)
+    left       27.9   (ring's outer edge -> base edge, on the LEFT as in the camera image (seen from above, the robot at the TOP: the robot's own right))
+    right      28.1   (ring's outer edge -> base edge, on the RIGHT (same view: the robot's left))
+    height     26.3   (base plate's white top -> the ring's lower face (correct for the drop when the brakes engage))
+    (the ring is tilted 0.0 deg from flat)
+    measured right: -10.0 mm, model 28.1 mm, difference -38.1 mm
+  at [12.7, -57.4, -90.7, 0.0, -32.8, 42.7] deg
+
+=== round 2 ===
+base from 5 images: (539.2, 28.0) mm, yaw -76.75 deg (markers [2, 2, 2, 2, 2], ids [1, 2]; spread 0.0 mm)
+route: q_home, 10 cm above, the ring flat over the base centre; least soft clearance 10.9 mm
+  at [12.7, -56.5, -90.7, 0.0, -32.8, 42.7] deg
+
+  the model says (mm), ring centred over the base:
+    near       27.9   (ring's outer edge -> base edge, on the side TOWARD the robot)
+    far        28.1   (ring's outer edge -> base edge, on the side AWAY from the robot)
+    left       27.9   (ring's outer edge -> base edge, on the LEFT as in the camera image (seen from above, the robot at the TOP: the robot's own right))
+    right      28.1   (ring's outer edge -> base edge, on the RIGHT (same view: the robot's left))
+    height     26.3   (base plate's white top -> the ring's lower face (correct for the drop when the brakes engage))
+    (the ring is tilted 0.0 deg from flat)
+    measured near: -5.0 mm, model 27.9 mm, difference -32.9 mm
+  at [-0.0, 0.1, -45.0, 0.0, -45.0, -0.0] deg
+
+=== round 3 ===
+base from 5 images: (527.4, 8.5) mm, yaw +16.49 deg (markers [2, 2, 2, 2, 2], ids [1, 2]; spread 0.0 mm)
+route: q_home, 10 cm above, the ring flat over the base centre; least soft clearance 10.9 mm
+  at [10.5, -55.0, -94.5, 0.0, -30.6, 40.5] deg
+
+  the model says (mm), ring centred over the base:
+    near       27.9   (ring's outer edge -> base edge, on the side TOWARD the robot)
+    far        28.1   (ring's outer edge -> base edge, on the side AWAY from the robot)
+    left       28.0   (ring's outer edge -> base edge, on the LEFT as in the camera image (seen from above, the robot at the TOP: the robot's own right))
+    right      28.0   (ring's outer edge -> base edge, on the RIGHT (same view: the robot's left))
+    height     26.3   (base plate's white top -> the ring's lower face (correct for the drop when the brakes engage))
+    (the ring is tilted 0.0 deg from flat)
+    measured near: -5.0 mm, model 27.9 mm, difference -32.9 mm
+    measured right: -10.0 mm, model 28.0 mm, difference -38.0 mm
+  at [10.5, -55.7, -94.5, 0.0, -30.6, 40.5] deg
+
+=== offset: is it fittable? ===

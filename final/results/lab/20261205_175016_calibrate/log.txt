@@ -1,0 +1,60 @@
+lab check 'calibrate' (REAL ROBOT); results in /home/dvorapro/Desktop/semestralka/rob_seme/final/results/lab/20261205_175016_calibrate
+real robot at q_home
+points placed with: /home/dvorapro/Desktop/semestralka/rob_seme/final/data/calibration/homography_20261205_143933.json
+  height 75 mm: 4 x 4 points over the image (ring 146 px in radius, margin 186 px)
+  height 130 mm: 4 x 4 points over the image (ring 153 px in radius, margin 193 px)
+  height 190 mm: 4 x 4 points over the image (ring 162 px in radius, margin 202 px)
+48 of 48 grid points reachable; the route q_home -> points -> q_home is free of the table and the cell (least soft clearance 58 mm)
+  point  0: ring at (211.8, 218.5) px (hole detector), centre [405.0, -188.1, 76.1] mm; the camera model predicts [162.8, 303.0] px
+  point  1: ring at (734.4, 216.0) px (hole detector), centre [403.7, -61.3, 76.0] mm; the camera model predicts [699.9, 297.7] px
+  point  2: ring at (1252.8, 216.7) px (hole detector), centre [402.4, 63.5, 75.9] mm; the camera model predicts [1228.6, 292.1] px
+  point  3: ring at (1758.5, 222.5) px (hole detector), centre [401.3, 186.2, 75.9] mm; the camera model predicts [1748.0, 287.4] px
+  point  4: ring at (1766.1, 489.8) px (hole detector), centre [465.3, 189.2, 76.0] mm; the camera model predicts [1761.0, 558.2] px
+  point  5: ring at (1260.1, 488.5) px (hole detector), centre [467.1, 66.4, 76.0] mm; the camera model predicts [1240.7, 566.0] px
+  point  6: ring at (740.7, 490.1) px (hole detector), centre [469.0, -58.5, 75.9] mm; the camera model predicts [711.7, 573.9] px
+  point  7: ring at (218.0, 492.8) px (hole detector), centre [470.9, -185.4, 76.1] mm; the camera model predicts [174.3, 582.2] px
+  point  8: ring at (223.0, 765.6) px (hole detector), centre [536.6, -183.6, 76.0] mm; the camera model predicts [181.9, 860.5] px
+  point  9: ring at (744.6, 763.0) px (hole detector), centre [534.3, -56.8, 76.0] mm; the camera model predicts [719.0, 850.6] px
+  point 10: ring at (1262.6, 760.4) px (hole detector), centre [532.0, 68.0, 76.0] mm; the camera model predicts [1247.7, 840.9] px
+  point 11: ring at (1768.5, 757.7) px (hole detector), centre [529.7, 191.4, 76.0] mm; the camera model predicts [1770.0, 831.2] px
+  point 12: ring at (1772.7, 1023.2) px (hole detector), centre [594.0, 194.3, 76.0] mm; the camera model predicts [1782.4, 1103.7] px
+  point 13: ring at (1270.4, 1030.2) px (hole detector), centre [596.9, 71.3, 76.0] mm; the camera model predicts [1261.6, 1115.7] px
+  point 14: ring at (752.9, 1034.8) px (hole detector), centre [599.9, -53.9, 76.1] mm; the camera model predicts [731.2, 1128.4] px
+  point 15: ring at (232.7, 1038.1) px (hole detector), centre [602.8, -181.0, 76.0] mm; the camera model predicts [192.9, 1140.7] px
+  point 16: ring at (1743.1, 236.9) px (hole detector), centre [406.3, 173.9, 131.0] mm; the camera model predicts [1732.6, 294.2] px
+  point 17: ring at (1241.3, 231.8) px (hole detector), centre [407.5, 58.1, 131.0] mm; the camera model predicts [1217.8, 299.4] px
+  point 18: ring at (726.0, 231.1) px (hole detector), centre [408.7, -59.6, 130.9] mm; the camera model predicts [694.8, 305.0] px
+  point 19: ring at (206.8, 233.1) px (hole detector), centre [410.1, -179.4, 131.0] mm; the camera model predicts [162.1, 311.1] px
+  point 20: ring at (209.5, 501.6) px (hole detector), centre [471.5, -177.8, 131.0] mm; the camera model predicts [169.2, 584.1] px
+  point 21: ring at (729.1, 500.4) px (hole detector), centre [469.8, -58.1, 131.0] mm; the camera model predicts [701.0, 576.5] px
+  point 22: ring at (1244.9, 500.0) px (hole detector), centre [468.2, 59.9, 131.0] mm; the camera model predicts [1226.0, 569.1] px
+  point 23: ring at (1749.0, 501.0) px (hole detector), centre [466.5, 176.2, 131.0] mm; the camera model predicts [1742.7, 561.7] px
+  point 24: ring at (1753.2, 764.4) px (hole detector), centre [526.8, 178.5, 131.0] mm; the camera model predicts [1753.0, 829.6] px
+  point 25: ring at (1252.3, 766.9) px (hole detector), centre [528.8, 62.9, 131.0] mm; the camera model predicts [1239.1, 838.9] px
+  point 26: ring at (736.9, 769.5) px (hole detector), centre [531.1, -55.3, 131.1] mm; the camera model predicts [713.8, 849.1] px
+  point 27: ring at (217.4, 771.9) px (hole detector), centre [533.4, -175.4, 131.0] mm; the camera model predicts [179.7, 859.0] px
+  point 28: ring at (226.1, 1040.0) px (hole detector), centre [595.3, -173.2, 131.1] mm; the camera model predicts [189.3, 1134.2] px
+  point 29: ring at (741.8, 1037.3) px (hole detector), centre [592.4, -53.8, 131.0] mm; the camera model predicts [720.3, 1121.4] px
+  point 30: ring at (1254.7, 1033.6) px (hole detector), centre [589.7, 64.2, 130.9] mm; the camera model predicts [1244.8, 1109.5] px
+  point 31: ring at (1756.2, 1027.3) px (hole detector), centre [587.2, 180.7, 131.0] mm; the camera model predicts [1762.8, 1098.2] px
+  point 32: ring at (197.7, 249.5) px (hole detector), centre [415.5, -170.5, 191.0] mm; the camera model predicts [158.2, 319.8] px
+  point 33: ring at (710.1, 248.0) px (hole detector), centre [414.1, -59.0, 191.0] mm; the camera model predicts [682.4, 313.5] px
+  point 34: ring at (1223.5, 249.9) px (hole detector), centre [413.0, 51.4, 191.0] mm; the camera model predicts [1201.2, 308.3] px
+  point 35: ring at (1726.0, 254.0) px (hole detector), centre [411.9, 160.2, 191.0] mm; the camera model predicts [1712.5, 303.0] px
+  point 36: ring at (1731.0, 513.2) px (hole detector), centre [467.6, 162.4, 191.0] mm; the camera model predicts [1722.9, 564.8] px
+  point 37: ring at (1230.5, 513.0) px (hole detector), centre [469.1, 54.0, 190.9] mm; the camera model predicts [1213.1, 571.8] px
+  point 38: ring at (716.8, 513.7) px (hole detector), centre [470.8, -56.4, 191.0] mm; the camera model predicts [694.3, 579.9] px
+  point 39: ring at (201.7, 515.0) px (hole detector), centre [472.5, -168.6, 191.0] mm; the camera model predicts [167.3, 588.0] px
+  point 40: ring at (206.7, 779.3) px (hole detector), centre [529.7, -166.7, 191.0] mm; the camera model predicts [176.1, 856.7] px
+  point 41: ring at (719.6, 778.4) px (hole detector), centre [527.5, -55.2, 190.9] mm; the camera model predicts [700.2, 846.2] px
+  point 42: ring at (1233.1, 776.1) px (hole detector), centre [525.5, 55.5, 191.0] mm; the camera model predicts [1220.4, 837.0] px
+  point 43: ring at (1733.6, 773.2) px (hole detector), centre [523.6, 164.3, 191.0] mm; the camera model predicts [1731.7, 827.8] px
+  point 44: ring at (1739.2, 1029.8) px (hole detector), centre [579.4, 167.0, 191.0] mm; the camera model predicts [1744.4, 1090.1] px
+  point 45: ring at (1242.0, 1036.4) px (hole detector), centre [581.9, 58.1, 191.0] mm; the camera model predicts [1232.7, 1101.8] px
+  point 46: ring at (731.2, 1039.9) px (hole detector), centre [584.4, -52.6, 191.0] mm; the camera model predicts [712.4, 1113.8] px
+  point 47: ring at (219.1, 1042.8) px (hole detector), centre [587.0, -164.8, 191.0] mm; the camera model predicts [185.1, 1126.0] px
+
+calibration from 48 points: 36 inliers, rejected (RANSAC) []; on 12 held-out points: 1.96 px RMS, 0.45 mm RMS in the table plane
+model: 3x4 pinhole projective matrix (normalized DLT); camera model: {'fitted_on': [0, 2, 3, 4, 5, 6, 8, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23, 26, 27, 28, 29, 30, 31, 32, 33, 35, 36, 37, 38, 40, 42, 44, 45, 46, 47], 'k1': -0.3426893050052404, 'focal_px': 4595.541643757891, 'radial_distortion': True, 'heldout_px_rmse': 2.159567005817781, 'dlt_heldout_px_rmse': 1.9624628777743345, 'chosen': False}
+saved: /home/dvorapro/Desktop/semestralka/rob_seme/final/data/calibration/homography_20261205_175242.json
+use it: uv run final/run_solver.py --real --calibration /home/dvorapro/Desktop/semestralka/rob_seme/final/data/calibration/homography_20261205_175242.json

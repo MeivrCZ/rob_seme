@@ -1,0 +1,18 @@
+lab check 'offset' (REAL ROBOT); results in /home/dvorapro/Desktop/semestralka/rob_seme/final/results/lab/20261208_164852_offset
+--fitted: the lab-fitted corrections on (TABLE_Z 10.4 mm)
+TABLE_Z 10.4 mm (--fitted)
+real robot at q_home
+calibration: /home/dvorapro/Desktop/semestralka/rob_seme/final/data/calibration/homography_20261208_163532.json
+
+=== round 1 ===
+base from 5 images: (531.3, 30.8) mm, yaw -141.62 deg (markers [2, 2, 2, 2, 2], ids [1, 2]; spread 0.0 mm)
+route: q_home, 10 cm above, the ring flat over the base centre; least soft clearance 10.9 mm
+  at [13.3, -55.8, -92.5, -0.0, -31.8, 43.3] deg
+
+  the model says (mm), ring centred over the base:
+    near       27.9   (ring's outer edge -> base edge, on the side TOWARD the robot)
+    far        28.1   (ring's outer edge -> base edge, on the side AWAY from the robot)
+    left       28.0   (ring's outer edge -> base edge, on the LEFT as in the camera image (seen from above, the robot at the TOP: the robot's own right))
+    right      28.0   (ring's outer edge -> base edge, on the RIGHT (same view: the robot's left))
+    height     26.3   (base plate's white top -> the ring's lower face (correct for the drop when the brakes engage))
+    (the ring is tilted 0.0 deg from flat)

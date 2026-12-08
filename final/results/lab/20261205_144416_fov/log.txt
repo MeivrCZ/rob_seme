@@ -1,0 +1,10 @@
+lab check 'fov' (REAL ROBOT); results in /home/dvorapro/Desktop/semestralka/rob_seme/final/results/lab/20261205_144416_fov
+real robot at q_home
+every second: the markers seen (move the base to the work area's corners and edges; Ctrl+C to stop)
+  14:44:19: markers [1, 2]
+  14:44:19: markers [1, 2]
+  14:44:20: markers [1, 2]
+  14:44:21: markers [1, 2]
+  14:44:22: markers [1, 2]
+  14:44:23: markers [1, 2]
+  14:44:24: markers [1, 2]

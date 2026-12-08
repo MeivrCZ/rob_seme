@@ -1,0 +1,131 @@
+{
+  "recorded": 48,
+  "fit": {
+    "training_count": 36,
+    "inlier_count": 26,
+    "rejected_ids": [
+      0,
+      2,
+      16,
+      30,
+      32,
+      33,
+      37,
+      38,
+      40,
+      42
+    ],
+    "validation_count": 12,
+    "model": "3x4 pinhole projective matrix (normalized DLT)",
+    "camera_model": {
+      "fitted_on": [
+        0,
+        3,
+        4,
+        5,
+        6,
+        8,
+        11,
+        12,
+        13,
+        14,
+        19,
+        20,
+        21,
+        22,
+        23,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31,
+        35,
+        36,
+        44,
+        45,
+        46,
+        47
+      ],
+      "k1": -0.13010975381333978,
+      "focal_px": 4558.248227496795,
+      "radial_distortion": true,
+      "heldout_px_rmse": 13.803381293524394,
+      "dlt_heldout_px_rmse": 13.51067257774332,
+      "chosen": false
+    }
+  },
+  "validation": {
+    "subset": "holdout (independent)",
+    "count": 12,
+    "pixel_rmse": 13.51067257774332,
+    "pixel_mean": 9.361429871578975,
+    "pixel_max": 30.784791953376384,
+    "xy_rmse_mm": 2.872497320518068,
+    "xy_mean_mm": 2.0222683137638597,
+    "xy_max_mm": 6.523898145238315,
+    "per_point": [
+      {
+        "point_index": 1,
+        "error_px": 1.232447078366511,
+        "error_xy_mm": 0.29145298620597004
+      },
+      {
+        "point_index": 7,
+        "error_px": 0.8898633878914355,
+        "error_xy_mm": 0.21251859473143242
+      },
+      {
+        "point_index": 9,
+        "error_px": 4.454434125432012,
+        "error_xy_mm": 1.0717783650248032
+      },
+      {
+        "point_index": 10,
+        "error_px": 6.806717043634777,
+        "error_xy_mm": 1.618520038344019
+      },
+      {
+        "point_index": 17,
+        "error_px": 7.28905662201015,
+        "error_xy_mm": 1.6233751519843338
+      },
+      {
+        "point_index": 18,
+        "error_px": 4.428918059518944,
+        "error_xy_mm": 0.9879025952163973
+      },
+      {
+        "point_index": 24,
+        "error_px": 1.1683625498434012,
+        "error_xy_mm": 0.2651661019147073
+      },
+      {
+        "point_index": 25,
+        "error_px": 3.398428719704949,
+        "error_xy_mm": 0.7683205671288494
+      },
+      {
+        "point_index": 34,
+        "error_px": 15.710023285101741,
+        "error_xy_mm": 3.282474041501795
+      },
+      {
+        "point_index": 39,
+        "error_px": 27.770122943420017,
+        "error_xy_mm": 5.8679234122866815
+      },
+      {
+        "point_index": 41,
+        "error_px": 30.784791953376384,
+        "error_xy_mm": 6.523898145238315
+      },
+      {
+        "point_index": 43,
+        "error_px": 8.403992690647375,
+        "error_xy_mm": 1.7538897655890158
+      }
+    ]
+  },
+  "path": "/home/dvorapro/Desktop/semestralka/rob_seme/final/data/calibration/homography_20261208_163532.json"
+}

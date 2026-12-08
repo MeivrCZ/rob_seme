@@ -1,0 +1,20 @@
+lab check 'timing' (REAL ROBOT); results in /home/dvorapro/Desktop/semestralka/rob_seme/final/results/lab/20261205_143948_timing
+real robot at q_home
+the chain (5 moves, joints 1/4/6, at most 12 deg on joint 1) is free of the table and the cell (142 mm)
+
+without the camera (get_q every 51 ms; the lateness fitted over each whole move):
+  move 1: move_to_q   10 ms, arrived    +3 ms against the prediction (sd 8 ms over 9 samples)
+  move 2: move_to_q    0 ms, arrived    +0 ms against the prediction (sd 8 ms over 4 samples)
+  move 3: move_to_q    0 ms, arrived    -0 ms against the prediction (sd 9 ms over 12 samples)
+  move 4: move_to_q    0 ms, arrived    -2 ms against the prediction (sd 1 ms over 9 samples)
+  move 5: move_to_q    0 ms, arrived    -3 ms against the prediction (sd 4 ms over 5 samples)
+  -> arrival error median -0 ms, worst 3 ms (the solver assumes ~0; the simulator: +10 ms, sd 2 ms, without the camera)
+
+with a camera thread grabbing (get_q every 51 ms; the lateness fitted over each whole move):
+  move 1: move_to_q    0 ms, arrived    -7 ms against the prediction (sd 8 ms over 9 samples)
+  move 2: move_to_q    0 ms, arrived   -10 ms against the prediction (sd 8 ms over 4 samples)
+  move 3: move_to_q    0 ms, arrived   -11 ms against the prediction (sd 9 ms over 12 samples)
+  move 4: move_to_q    0 ms, arrived   -12 ms against the prediction (sd 1 ms over 9 samples)
+  move 5: move_to_q    0 ms, arrived   -14 ms against the prediction (sd 5 ms over 5 samples)
+  camera: 25 grabs, 184 ms each
+  -> arrival error median -11 ms, worst 14 ms (the solver assumes ~0; the simulator: +10 ms, sd 2 ms, without the camera)
