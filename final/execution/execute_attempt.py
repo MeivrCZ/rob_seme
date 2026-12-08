@@ -25,6 +25,7 @@ from common.contracts import (ModelTracker, PhaseEstimate, Plan, Prediction, Puz
                               TurntableModel)
 from common.runlog import Log, PhaseFailed
 from execution.executor import LEAD, ExecutionResult, Executor
+from execution.robot_guard import RobotStopped, check_stopped
 from execution.timing import RobotTiming
 from perception.aruco_block_detector import ArucoBlockDetector
 from perception.homography import Homography
@@ -127,6 +128,22 @@ class FreezingExecutor(Executor):
 
     no_traversal = False  # --stop-before-traversal: approach, wait, then back to q_home
     t_ready = t_go = approach_s = None  # the timeline, for phase 3's timing check
+    announce = print  # the brief output (self.log: the details)
+    plan_number: int | None = None  # phase 2's number of the plan, for the brief output
+    GUARD_EVERY = 0.5  # s, how often the wait checks that the robot was not stopped
+
+    def _guarded_sleep_until(self, t: float) -> None:
+        """Sleep until t [s], checking every GUARD_EVERY that the robot was not stopped.
+
+        Raises:
+            RobotStopped: The real robot's control unit reports it stopped.
+        """
+        while True:
+            check_stopped(self.robot)
+            dt = t - self.clock()
+            if dt <= 0:
+                return
+            self.sleep(min(dt, self.GUARD_EVERY))
 
     def run(self) -> ExecutionResult:
         """Run the execution; with no_traversal: the approach, the wait, back to q_home.
@@ -185,7 +202,10 @@ class FreezingExecutor(Executor):
         """
         t_go = self.next_start_time(self.clock() + LEAD)
         self.log(f"Waiting {t_go - self.clock():.1f} s for the turntable phase")
-        self._sleep_until(t_go - LEAD)
+        name = f"Plan {self.plan_number}" if self.plan_number is not None else "The plan"
+        self.announce(f"{name} picked: waiting {t_go - self.clock():.1f} s for the turntable, "
+                      f"expected traversal {float(self.plan.steps[-1].t_rel):.1f} s")
+        self._guarded_sleep_until(t_go - LEAD)
         t_go = self._wait_for_fresh_angle(t_go)
         if isinstance(self.tracker, FreezingTracker):
             est = self.tracker.freeze()
@@ -221,13 +241,13 @@ class FreezingExecutor(Executor):
             later = self.next_start_time(t_go + 1.0)
             traversal = float(self.plan.steps[-1].t_rel)
             if self.deadline is not None and later + traversal > self.deadline - TIME_MARGIN:
-                self.log(f"camera tracker: its last angle is {age:.1f} s old (> {STALE_LIMIT:g} s), "
-                         f"but another turn would end too late: going on it")
+                self.announce(f"camera tracker: its last angle is {age:.1f} s old (> {STALE_LIMIT:g} s), "
+                              f"but another turn would end too late: going on it")
                 break
-            self.log(f"camera tracker: its last angle is {age:.1f} s old (> {STALE_LIMIT:g} s): "
-                     f"waiting one more turn ({later - self.clock():.1f} s) for a fresh one")
+            self.announce(f"camera tracker: its last angle is {age:.1f} s old (> {STALE_LIMIT:g} s): "
+                          f"waiting one more turn ({later - self.clock():.1f} s) for a fresh one")
             t_go = later
-            self._sleep_until(t_go - LEAD)
+            self._guarded_sleep_until(t_go - LEAD)
         return t_go
 
 
@@ -295,9 +315,9 @@ def make_tracker(robot, model: TurntableModel, tracker_kind: str, calibration, c
         PhaseFailed: The camera tracker did not confirm the rotation in time.
     """
     if tracker_kind != "camera":
-        log("P3.1: tracker = ModelTracker(fitted model)  [no updates]")
+        log.detail("P3.1: tracker = ModelTracker(fitted model)  [no updates]")
         return TrackerSet(ModelTracker(model), None, None)
-    log("P3.1: tracker = CameraPhaseTracker (Vojtech): measures the base while it works"
+    log.detail("P3.1: tracker = CameraPhaseTracker (Vojtech): measures the base while it works"
         + (" (running since the end of perception)" if camera is not None else ""))
     if camera is None:
         camera = start_camera_tracker(robot, model, calibration)
@@ -306,9 +326,9 @@ def make_tracker(robot, model: TurntableModel, tracker_kind: str, calibration, c
         camera.__exit__(None, None, None)
         raise PhaseFailed("camera tracker: no confirmed rotation within 15 s")
     record["camera_ready_wait_s"] = round(time.monotonic() - t_wait, 2)
-    log(f"  camera tracker ready (waited {time.monotonic() - t_wait:.2f} s for it here)")
+    log.detail(f"  camera tracker ready (waited {time.monotonic() - t_wait:.2f} s for it here)")
     watch_stop = threading.Event()
-    threading.Thread(target=watch_tracker, args=(camera, watch_stop, log), daemon=True).start()
+    threading.Thread(target=watch_tracker, args=(camera, watch_stop, log.detail), daemon=True).start()
     return TrackerSet(FreezingTracker(camera, model, speed_sd), camera, watch_stop)
 
 
@@ -344,6 +364,7 @@ def execute_attempt(robot, model: TurntableModel, plan: Plan, path: PuzzlePath, 
         PhaseFailed: The executor raised (e.g. a collision on the simulator) or did
             not succeed.
     """
+    check_stopped(robot)  # e.g. the door opened or the e-stop pressed during planning
     probe = None
     if truth is not None:
         from simulation.diagnostics import ExecutionProbe
@@ -353,13 +374,18 @@ def execute_attempt(robot, model: TurntableModel, plan: Plan, path: PuzzlePath, 
     if probe is not None:
         probe.watch(trackers.camera if trackers.camera is not None else trackers.tracker)
     executor = FreezingExecutor(robot, model, plan, trackers.tracker,
-                                RobotTiming(robot, plan.speed), log=log,
+                                RobotTiming(robot, plan.speed), log=log.detail,
                                 deadline=t_base + RUN_LIMIT)
     executor.no_traversal = no_traversal
+    executor.announce = log
+    executor.plan_number = prediction.plan_number if prediction is not None else None
     result = None
     try:
         result = executor.run()
         timeline_check(executor, prediction, t_base, log, record)
+    except RobotStopped as error:  # the e-stop, the cell door: never a success
+        record["robot_stopped"] = str(error)
+        raise PhaseFailed(f"Robot stopped: {error}") from error
     except Exception as error:  # e.g. simulation.CollisionError
         record["collision"] = f"{type(error).__name__}: {error}"
         raise PhaseFailed(record["collision"]) from error
@@ -396,9 +422,9 @@ def stop_and_report(robot, plan: Plan, path: PuzzlePath, result, executor, track
         trackers.watch_stop.set()
         trackers.camera.__exit__(None, None, None)
     if probe is not None and not no_traversal:
-        probe.report(robot, plan, result, log, out)
+        probe.report(robot, plan, result, log.detail, out)
         probe.dump(robot, plan, result, executor, out / "execution.pkl")
-        log(f"  saved for Prokop/experiments/execution_replay.py: {out / 'execution.pkl'}")
+        log.detail(f"  saved for Prokop/experiments/execution_replay.py: {out / 'execution.pkl'}")
     if truth is not None and not no_traversal:
         from simulation.diagnostics import evaluate_traversal
         evaluate_traversal(robot, path, executor.t_attempt,
@@ -458,4 +484,4 @@ def timeline_check(executor, prediction: Prediction | None, t_base: float, log: 
         start = executor.t_go - t_base - prediction.start_s
         record["start_vs_prediction_s"] = round(start, 2)
         text += f"; the start {start:+.1f} s against the prediction"
-    log(text)
+    log.detail(text)

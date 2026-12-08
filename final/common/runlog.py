@@ -21,18 +21,30 @@ class PhaseFailed(RuntimeError):
 class Log:
     """Print and write to the run's log file.
 
+    ``log(...)`` is the brief output, always printed; ``log.detail(...)`` is printed
+    only when verbose. Both always go to the log file.
+
     Attributes:
         file: The open log file (text, UTF-8).
+        verbose: Whether the details are printed too.
     """
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, verbose: bool = False) -> None:
         """Open (truncate) the log file at ``path``."""
         self.file = path.open("w", encoding="utf-8")
+        self.verbose = verbose
 
     def __call__(self, *parts) -> None:
         """Print the parts, joined by spaces, and append them to the log."""
-        text = " ".join(str(p) for p in parts)
-        print(text, flush=True)
+        self._write(" ".join(str(p) for p in parts), True)
+
+    def detail(self, *parts) -> None:
+        """Append the parts to the log; print them only when verbose."""
+        self._write(" ".join(str(p) for p in parts), self.verbose)
+
+    def _write(self, text: str, show: bool) -> None:
+        if show:
+            print(text, flush=True)
         self.file.write(text + "\n")
         self.file.flush()
 

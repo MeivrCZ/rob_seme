@@ -26,6 +26,7 @@ Usage (from the repo root; the viewer runs on http://localhost:8080):
     uv run final/run_solver.py --axis 0.487 0 --offset 0.02 0  # a chosen placement
     uv run final/run_solver.py --seed 3 --direction -1
     uv run final/run_solver.py --stop-after 2      # only perception + planning
+    uv run final/run_solver.py -v                  # every detail on screen (always in log.txt)
     uv run final/run_solver.py --hold              # keep the viewer open at the end
     uv run final/run_solver.py --real --calibration final/data/calibration/<file>.json
     uv run final/run_solver.py --real --fitted ...  # with the lab-fitted corrections
@@ -58,6 +59,7 @@ from common.cell import WORK_AREA_XY  # noqa: E402
 from common.contracts import OMEGA  # noqa: E402
 from common.runlog import Log, PhaseFailed, deg, phase  # noqa: E402
 from execution.execute_attempt import execute_attempt, start_camera_tracker  # noqa: E402
+from execution.robot_guard import GuardedRobot  # noqa: E402
 from perception.homography import Homography  # noqa: E402
 from perception.turntable_model import (calibration_sd, perceive_turntable,  # noqa: E402
                                         simulated_calibration)
@@ -100,6 +102,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--hold", action="store_true", help="keep the viewer open at the end")
     parser.add_argument("--real", action="store_true", help="the real robot")
+    parser.add_argument("-v", "--verbose", action="store_true",
+                        help="print every detail of planning and execution (they always go to "
+                             "the run's log.txt)")
     parser.add_argument("--fitted", action="store_true",
                         help="the corrections fitted to the lab's checks (common/fitted.py: "
                              "the table 9.4 mm higher)")
@@ -122,6 +127,7 @@ def connect_real_robot():
     """
     robot = CRS93()
     robot.initialize(home=False)  # never home from a script
+    robot = GuardedRobot(robot)  # the e-stop / cell door ends the run (execution/robot_guard.py)
     # ctu_crs.CRS93 has no camera_delay (the simulator's attribute): the measured
     # age of an image when grab_image returns (experiment E8 in the team's notes,
     # Prokop/docs/EXPERIMENTS.md in the repository).
@@ -200,7 +206,7 @@ def run_phases(args, robot, kin, calibration: Homography, truth, t_base: float, 
                                             out, log, truth, rec)
         if args.stop_after >= 3 and args.tracker == "camera":
             camera = start_camera_tracker(robot, perception.model, calibration)
-            log("P3.1 early: the camera tracker started (it confirms the rotation while the "
+            log.detail("P3.1 early: the camera tracker started (it confirms the rotation while the "
                 "plan is computed)")
         if args.stop_after >= 2:
             with phase(log, "Phase 2: plan", summary) as rec:
@@ -223,7 +229,7 @@ def main() -> None:
     args = parse_args()
     out = RUNS / datetime.now().strftime("%Y%m%d_%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
-    log = Log(out / "log.txt")
+    log = Log(out / "log.txt", verbose=args.verbose)
     summary: dict = {"args": {k: str(v) for k, v in vars(args).items()}}
     if args.fitted:
         from common.cell import TABLE_Z

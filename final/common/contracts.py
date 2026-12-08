@@ -520,12 +520,14 @@ class Prediction:
         made_at_s: When the prediction was made.
         approach_model_s: The approach's duration in the timing model.
         start_s: When the traversal is predicted to start (the start angle).
+        plan_number: The plan's number in phase 2's output ("plan N"), or None.
     """
 
     end_s: float
     made_at_s: float
     approach_model_s: float
     start_s: float
+    plan_number: int | None = None
 
 
 @dataclass

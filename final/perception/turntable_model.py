@@ -27,7 +27,7 @@ from perception.homography import Homography
 from perception.turntable_orbit import (MARKER_HEIGHT_ABOVE_TABLE_M, OrbitFit, capture_series,
                                         draw_orbit, fit_orbit, measure_base)
 
-MIN_DETECTIONS = 4  # the orbit fit needs at least this many measurements (turntable_orbit.MIN_SAMPLES)
+MIN_DETECTIONS = 8  # images with the markers needed (the orbit fit itself needs 4)
 
 
 def calibration_sd(calibration: Homography) -> float:
@@ -97,7 +97,9 @@ def perceive_turntable(robot, calibration: Homography, count: int, interval: flo
     measurements, image = measure_frames(robot, calibration, marker_z, count, interval, out,
                                          log, truth, record)
     if len(measurements) < MIN_DETECTIONS:
-        raise PhaseFailed(f"only {len(measurements)} detections (fit needs >= 4)")
+        raise PhaseFailed(f"Puzzle not sufficiently in view: the markers in only "
+                          f"{len(measurements)} of {count} images (at least {MIN_DETECTIONS} "
+                          f"needed)")
 
     log("P1.3: fit_orbit")
     fit = fit_orbit(measurements)
