@@ -227,7 +227,9 @@ def main() -> None:
     summary: dict = {"args": {k: str(v) for k, v in vars(args).items()}}
     if args.fitted:
         from common.cell import TABLE_Z
-        log(f"--fitted: the lab-fitted corrections on (TABLE_Z {1000 * TABLE_Z:.1f} mm)")
+        from common.fitted import BASE_SHIFT
+        log(f"--fitted: the lab-fitted corrections on (TABLE_Z {1000 * TABLE_Z:.1f} mm, "
+            f"base position shifted by ({1000 * BASE_SHIFT[0]:+.0f}, {1000 * BASE_SHIFT[1]:+.0f}) mm)")
     log(f"Run folder: {out}")
 
     sim = truth = None

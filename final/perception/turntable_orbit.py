@@ -21,6 +21,7 @@ import numpy as np
 from perception.aruco_block_detector import ArucoBlockDetector, BlockPose
 from perception.homography import Homography
 from common.contracts import CAMERA_DELAY, BaseMeasurement, TurntableModel
+from common.fitted import base_shift
 
 MARKER_HEIGHT_ABOVE_TABLE_M = 0.0646  # [m] height of the base's ArUco marker plane above the table
 MIN_SAMPLES = 4  # the fewest measurements (and images) the orbit fit accepts
@@ -143,6 +144,7 @@ def measure_base_pose(pose: BlockPose, t_capture: float, homography: Homography,
     # measuring yaw so a tilted camera does not skew the angle.
     direction = (markers[:, 1] - markers[:, 0] + markers[:, 2] - markers[:, 3]).mean(axis=0)
     yaw = float(np.arctan2(direction[1], direction[0]))
+    xy = xy + np.array(base_shift())  # the lab-fitted bias (--fitted), else 0
     return BaseMeasurement(t_capture, xy, yaw, len(markers))
 
 

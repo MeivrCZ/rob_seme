@@ -99,3 +99,24 @@ def test_fitted_raises_the_table():
     out = subprocess.run([sys.executable, "-c", code], cwd=final, env=env, capture_output=True,
                          text=True, check=True).stdout
     assert float(out) == pytest.approx(TABLE_Z + TABLE_RAISE)
+
+
+def test_fitted_shifts_the_perceived_base():
+    """--fitted adds BASE_SHIFT to every perceived base position; off, nothing."""
+    code = ("import numpy as np; from types import SimpleNamespace as N\n"
+            "from perception.turntable_orbit import measure_base_pose\n"
+            "h = N(pixel_to_robot=lambda u, v, z: (u / 1000, v / 1000))\n"
+            "c = {1: [(500, 0), (510, 0), (510, 10), (500, 10)]}\n"
+            "m = measure_base_pose(N(corners_by_id=c, center_px=(505, 5)), 0.0, h, 0.06)\n"
+            "print(*np.round(1000 * m.xy, 3), round(float(m.yaw), 6))")
+    import os, subprocess, sys
+    from pathlib import Path
+    final = Path(__file__).resolve().parents[1]
+    def run(env):
+        out = subprocess.run([sys.executable, "-c", code], cwd=final, capture_output=True, text=True,
+                             env={**os.environ, "PYTHONPATH": str(final), **env}, check=True)
+        return [float(x) for x in out.stdout.split()]
+    off = run({"CRS97_FITTED": "0"})
+    on = run({"CRS97_FITTED": "1"})
+    assert off[:2] == [505.0, 5.0]
+    assert on[:2] == [510.0, -5.0] and on[2] == off[2]

@@ -2519,7 +2519,9 @@ def main() -> None:
     log(f"lab check '{args.check}' ({where}); results in {folder}")
     if args.fitted:
         from common.cell import TABLE_Z
-        log(f"--fitted: the lab-fitted corrections on (TABLE_Z {1000 * TABLE_Z:.1f} mm)")
+        from common.fitted import BASE_SHIFT
+        log(f"--fitted: the lab-fitted corrections on (TABLE_Z {1000 * TABLE_Z:.1f} mm, "
+            f"base position shifted by ({1000 * BASE_SHIFT[0]:+.0f}, {1000 * BASE_SHIFT[1]:+.0f}) mm)")
     result = CHECKS[args.check](args, log)
     (folder / "summary.json").write_text(json.dumps(result, indent=2, default=float))
 
