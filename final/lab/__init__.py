@@ -3,8 +3,8 @@
 Lab tools, outside the attempt's three phases: they check and measure what the
 solver assumes about the CRS93 station (the model's dimensions, the camera
 calibration, the robot's timing, perception on the spinning turntable, the static
-geometry) and write their results under final/results/lab/ (calibrations under
-final/data/calibration/). None of them ever homes the robot: home it by hand first.
+geometry) and write their results under results/lab/ (calibrations under
+data/calibration/). None of them ever homes the robot: home it by hand first.
 
 Modules:
     lab_session: The whole lab session, one step after the other, judged and recorded.
@@ -18,14 +18,13 @@ Modules:
     analyze_survey: Compares the hoop in a survey image with the camera model (E8).
 
 A lab session:
-    ``uv run final/lab/lab_session.py`` runs lab_check.py's checks in the order of
-    the lab check guide (the team's notes Prokop/docs/LAB_CHECK_GUIDE.md in the
-    repository): dims, calibrate, timing, turntable and fov, then the solver's dry
+    ``uv run lab/lab_session.py`` runs lab_check.py's checks in the order of
+    the lab check guide (the team's notes docs/notes/LAB_CHECK_GUIDE.md): dims, calibrate, timing, turntable and fov, then the solver's dry
     run and the measurement of phase 3's overhead. Before each step it says what to
     set up and asks whether to run, skip or quit; each check runs as its own process
     (every motion asks the operator for Enter), its summary.json is judged against
     the guide's pass limits, and the session keeps report.md and session.json in
-    final/results/lab/session_<time>/ (``--resume`` goes on with the latest). The
+    results/lab/session_<time>/ (``--resume`` goes on with the latest). The
     other checks of lab_check.py (waitpose, geometry, base, hoop, offset) are run by
     hand when a run's result needs explaining.
 """

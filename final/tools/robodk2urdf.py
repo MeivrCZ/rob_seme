@@ -1,12 +1,12 @@
 """Offline tool: convert the RoboDK robot file CRS-A465.robot into crs93.urdf and STL meshes.
 
 Usage:
-    From the repo root::
+    From the project root (final/)::
 
-        uv run final/tools/robodk2urdf.py
+        uv run tools/robodk2urdf.py
 
-    Reads final/models/CRS-A465.robot, writes final/models/crs93.urdf and the link
-    meshes final/models/meshes/crs93/link*.stl (visual per submesh, plus a watertight
+    Reads models/CRS-A465.robot, writes models/crs93.urdf and the link
+    meshes models/meshes/crs93/link*.stl (visual per submesh, plus a watertight
     collision mesh per link, rebuilt with `tools.mesh_repair` where RoboDK's mesh has
     holes), then verifies the URDF against ctu_crs (asserts on failure).
 
@@ -50,7 +50,7 @@ if __package__ in (None, ""):  # run as a file: final/ on the import path (its p
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.mesh_repair import rebuild_watertight  # noqa: E402
 
-MODELS = Path(__file__).resolve().parents[1] / "models"  # final/models (common.paths.MODELS)
+MODELS = Path(__file__).resolve().parents[1] / "models"  # models (common.paths.MODELS)
 SRC = MODELS / "CRS-A465.robot"
 URDF = MODELS / "crs93.urdf"
 MESH_DIR = MODELS / "meshes" / "crs93"

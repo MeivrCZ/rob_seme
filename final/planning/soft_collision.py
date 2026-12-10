@@ -79,8 +79,8 @@ RESTRICTED_NEAR_TASK = {ARM_ORDER.index(x) for x in ("link4", "link5", "link6",
                                                     "adapter", "hoop")}
 # The self pairs checked with restricted=True. The latter is needed near the task: with
 # the hoop tilted back the soft boxes of the ring and the forearm touch (validated
-# against the exact meshes: 4 of 4130 poses missed without it; the team's notes, Prokop/docs/PLANNER_EXPERIMENTS.md
-# 9.11 in the repository).
+# against the exact meshes: 4 of 4130 poses missed without it; the team's notes, docs/notes/PLANNER_EXPERIMENTS.md
+# 9.11).
 RESTRICTED_SELF = (("hoop", "base_link"), ("hoop", "link4"))
 # Only with the experiment switch analytic_ring=True (off by default, see
 # planning.backward.ANALYTIC_RING): the hoop's ring (models/meshes/hoop.stl,
@@ -262,8 +262,8 @@ def box_gaps(A: Boxes, B: Boxes, ia: np.ndarray, ib: np.ndarray) -> np.ndarray:
 
     <= 0 exactly when the boxes overlap; otherwise at most their distance. Compiled
     with Numba when available (box_gaps_numpy otherwise): the query was dominated by
-    NumPy's overhead on these small arrays (~10 pairs per call; the team's notes, Prokop/docs/PLANNER_EXPERIMENTS.md
-    9.13 in the repository).
+    NumPy's overhead on these small arrays (~10 pairs per call; the team's notes, docs/notes/PLANNER_EXPERIMENTS.md
+    9.13).
 
     Args:
         A, B: The boxes.

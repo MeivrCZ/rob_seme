@@ -26,8 +26,7 @@ The search is deterministic (no random numbers): the same inputs give the same p
 unless the wall-clock limit BW_TOTAL_LIMIT cuts it short.
 The experiment switches (ANALYTIC_RING, BISECT_TIME_CONVERGE) and the diagnostic
 hooks (PASS_LOG, BISECT_LOG, TIME_RESIDUAL_LOG, ROOTS_LOG, ROOT_TRY_LOG, BW_ROOT_HINT)
-are off by default; the team's notes (Prokop/docs/PLANNER_EXPERIMENTS.md in the
-repository, section 9) describe the experiments made with them.
+are off by default; the team's notes (docs/notes/PLANNER_EXPERIMENTS.md, section 9) describe the experiments made with them.
 """
 
 from __future__ import annotations

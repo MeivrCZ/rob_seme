@@ -1,7 +1,7 @@
 """The whole lab check session in one run, recorded and judged.
 
 Lab tools. The session follows the lab check guide (the team's notes
-Prokop/docs/LAB_CHECK_GUIDE.md in the repository), one step after the other:
+docs/notes/LAB_CHECK_GUIDE.md), one step after the other:
 
     1 dims       lab_check.py dims, then the caliper values asked and judged (+-1 mm)
     2 calibrate  lab_check.py calibrate (MOVES): the camera calibration
@@ -18,23 +18,23 @@ whether to run, skip or quit, collects what only a person can give (the caliper
 values, what was seen by eye, notes), judges each result against the guide's pass
 limits (the verdict_* functions) and keeps a report up to date:
 
-    final/results/lab/session_<time>[_sim]/report.md     results, deviations, notes
-    final/results/lab/session_<time>[_sim]/session.json  everything, for --resume
-    final/data/measured_dims.json                         the caliper values, kept across sessions
+    results/lab/session_<time>[_sim]/report.md     results, deviations, notes
+    results/lab/session_<time>[_sim]/session.json  everything, for --resume
+    data/measured_dims.json                         the caliper values, kept across sessions
 
 The checks' own folders (log.txt, summary.json, images) stay where lab_check.py
 and run_solver.py put them; the report links them. Nothing in the solver is
 changed and nothing is committed.
 
 Usage:
-    From the repo root on the station PC::
+    From the project root (final/) on the station PC::
 
         git pull && uv sync
-        uv run final/lab/lab_session.py              # the whole session
-        uv run final/lab/lab_session.py --resume     # go on with the latest session
-        uv run final/lab/lab_session.py --only 4 5   # only some steps
-        uv run final/lab/lab_session.py --sim        # the same against the simulator
-        uv run final/lab/lab_session.py --calibration FILE --track 30   # steps 4-7 with FILE
+        uv run lab/lab_session.py              # the whole session
+        uv run lab/lab_session.py --resume     # go on with the latest session
+        uv run lab/lab_session.py --only 4 5   # only some steps
+        uv run lab/lab_session.py --sim        # the same against the simulator
+        uv run lab/lab_session.py --calibration FILE --track 30   # steps 4-7 with FILE
 
 Before the motion steps the robot must stand in q_home, homed BY HAND by Prokop
 (the checks refuse otherwise; this script never homes). Keep a hand on the e-stop.
@@ -133,18 +133,6 @@ def ask(prompt: str, default: str = "") -> str:
         return input(prompt).strip() or default
     except EOFError:
         return default
-
-
-def ask_float(prompt: str) -> float | None:
-    """Ask for a number [mm] (a decimal comma is fine) until one is given; blank gives None."""
-    while True:
-        text = ask(prompt)
-        if not text:
-            return None
-        try:
-            return float(text.replace(",", "."))
-        except ValueError:
-            print("    a number in mm, or blank to skip")
 
 
 def load_measured_dims() -> dict:
@@ -877,7 +865,7 @@ def report_header(data: dict) -> list[str]:
             f"- host `{data['host']}`, git `{data['git']['head']}` ({data['git']['subject']})"
             + (", **working tree modified**" if data["git"]["dirty"] else ""),
             f"- calibration: `{data.get('calibration') or 'none yet'}`",
-            "- guide: `Prokop/docs/LAB_CHECK_GUIDE.md`; the constants are NOT changed here", ""]
+            "- guide: `docs/notes/LAB_CHECK_GUIDE.md`; the constants are NOT changed here", ""]
 
 
 def step_result(rec: dict | None) -> str:
@@ -1063,9 +1051,9 @@ def main() -> None:
 
     sess.save()
     banner("Session recorded")
-    print(f"{folder / 'report.md'}\n\nResume with: uv run final/lab/lab_session.py --resume"
+    print(f"{folder / 'report.md'}\n\nResume with: uv run lab/lab_session.py --resume"
           + (" --sim" if args.sim else "") + "\nNothing was committed: commit the results when "
-          "Prokop asks (final/results/lab/, final/data/calibration/, final/results/runs/).")
+          "Prokop asks (results/lab/, data/calibration/, results/runs/).")
 
 
 if __name__ == "__main__":

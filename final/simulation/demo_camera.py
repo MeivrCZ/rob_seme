@@ -5,11 +5,11 @@ Part of the simulator. The robot holds the hoop in the camera view in a few pose
 photographs the spinning turntable.
 
 Usage:
-    From the repo root::
+    From the project root (final/)::
 
-        uv run final/simulation/demo_camera.py         # images -> final/results/demo/camera_<time>/
-        uv run final/simulation/demo_camera.py --keep  # keep the viewer open afterwards
-        uv run final/simulation/demo_camera.py --out <folder> --port 8081
+        uv run simulation/demo_camera.py         # images -> results/demo/camera_<time>/
+        uv run simulation/demo_camera.py --keep  # keep the viewer open afterwards
+        uv run simulation/demo_camera.py --out <folder> --port 8081
 
 Open http://localhost:8080 to watch; the viewer's "Camera" panel shows every
 image as it is taken. Saved: one PNG per photo (1920 x 1200, as grab_image

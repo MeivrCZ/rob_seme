@@ -35,9 +35,9 @@ Important:
     IK or the robot.
 
 Usage:
-    From the repo root::
+    From the project root (final/)::
 
-        uv run final/perception/homography.py
+        uv run perception/homography.py
 
     prints the default calibration grid (the planned hoop centres); writes nothing.
 """
@@ -393,13 +393,6 @@ class Homography:
         R = robot_frame @ tool_frame.T
         self.set_fixed_orientation(R, source="level/forward axis alignment")
         return R.copy()
-
-    def set_hoop_offset(self, hoop_center_in_tcp_m: tuple[float, float, float]) -> None:
-        """Set the offset TCP -> physical hoop centre in LOCAL TCP coordinates (a 3-vector [m])."""
-        self.hoop_center_in_tcp_m = self._check_vector(
-            hoop_center_in_tcp_m, "hoop_center_in_tcp_m"
-        )
-        self._update_target_poses()
 
     def generate_poses(self, *, reference_pose: Optional[np.ndarray] = None) -> np.ndarray:
         """Return the N homogeneous 4x4 target TCP poses, all with ONE orientation.
@@ -1108,10 +1101,6 @@ class Homography:
             raise ValueError("Camera ray is almost parallel to the requested Z-plane")
         x, y = np.linalg.solve(M, b)
         return float(x), float(y)
-
-    def pixel_to_robot_at_height(self, u: float, v: float, height_above_table_m: float) -> tuple[float, float]:
-        """Return `pixel_to_robot` (x, y) [m] at a height ABOVE the table [m] instead of a robot Z."""
-        return self.pixel_to_robot(u, v, self.table_z_m + height_above_table_m)
 
     def validate(self, use_training: bool = False) -> dict:
         """Return the pixel reprojection and the XY reconstruction errors.

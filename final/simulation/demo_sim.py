@@ -5,9 +5,9 @@ moves, traces a 20 x 20 cm square in front of the robot with the flange orientat
 q_home, and returns to q_home. It writes nothing.
 
 Usage:
-    From the repo root::
+    From the project root (final/)::
 
-        uv run final/simulation/demo_sim.py     # open http://localhost:8080, press Enter
+        uv run simulation/demo_sim.py     # open http://localhost:8080, press Enter
 
 Uses only the ctu_crs CRS93 interface, so swapping the robot line in main() runs it
 on the real robot (which then homes: start from a safe pose).

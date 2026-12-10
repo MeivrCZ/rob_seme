@@ -3,7 +3,7 @@
 Shared by phase 2 (planning times its plans with it, P2.6) and phase 3 (the
 executor, P3.3). The same model as CRS93Sim (simulation/crs93_sim.py), usable
 without the simulator. The measurements are experiments E5 and E6 of the team's
-notes (Prokop/docs/EXPERIMENTS.md in the repository):
+notes (docs/notes/EXPERIMENTS.md):
 
 * A move_to_q is a coordinated move: the slowest joint makes its shortest
   trapezoidal move (speed and acceleration from the ctu_crs settings), the
@@ -29,8 +29,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-# Measured on the CRS93 (the team's notes, Prokop/docs/MEASUREMENTS.md in the
-# repository); the same values as CRS93Sim.
+# Measured on the CRS93 (the team's notes, docs/notes/MEASUREMENTS.md); the same values as CRS93Sim.
 # move_to_q call -> the joints start moving: the effective value for the arrivals,
 # measured at the lab on 2026-11-27 (lab/measure_command_delay.py); E5 had 0.12. That
 # tool rewrites the next line (number and a trailing comment) here and in crs93_sim.py.

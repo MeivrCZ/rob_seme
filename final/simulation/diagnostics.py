@@ -191,7 +191,7 @@ class ExecutionProbe:
             self._link.call = self._inner
 
     def dump(self, robot, plan: Plan, result, executor, path: Path) -> None:
-        """Save what an offline analysis needs, pickled (Prokop/experiments/execution_replay.py).
+        """Save what an offline replay of the execution needs, pickled.
 
         Args:
             robot: The robot proxy (its camera_delay).

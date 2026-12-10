@@ -4,7 +4,7 @@ Every part of the pipeline exchanges only these types: phase 1 (perception) hand
 PerceptionResult to phase 2 (planning), which hands a PlanningResult to phase 3
 (execution). Changing a field breaks the other parts' code. The task numbers in the
 docstrings (P1.2, P2.6, ...) are those of the team's solver plan (the team's notes,
-Prokop/docs/SOLVER_PLAN.md in the repository); C13 is the contract decision on the
+docs/notes/SOLVER_PLAN.md); C13 is the contract decision on the
 leading side of the hoop.
 
 Conventions (as everywhere in final/):
@@ -27,7 +27,7 @@ Conventions (as everywhere in final/):
   travel, side B = the flat side of the ring that faces AWAY from the robot in
   q_home. Only this side is used: with side A leading the arm ends far too
   close to the table at the bottom of the path. The planner's targets are built by
-  common.hoop_pose (face -1); the older common.hoop_targets still has side A.
+  common.hoop_pose (face -1).
 * The puzzle path itself (PuzzlePath of puzzle D) comes from
   planning.puzzle_path.puzzle_path_contract (P2.1).
 
@@ -37,7 +37,7 @@ every part be developed and tested before the parts it depends on exist.
 Example:
     ::
 
-        # from the repo root: uv run python (final/ on the import path)
+        # from the project root (final/): uv run python (final/ on the import path)
         from common.contracts import BaseMeasurement, TurntableModel, Plan
 """
 
@@ -263,11 +263,6 @@ class PuzzlePath:
     def positions(self) -> np.ndarray:
         """Ring centre positions in the puzzle frame [m], shape (N, 3)."""
         return self.frames[:, :3, 3]
-
-    @property
-    def tangents(self) -> np.ndarray:
-        """Directions of travel in the puzzle frame, shape (N, 3)."""
-        return self.frames[:, :3, 2]
 
 
 class RobotTiming(Protocol):

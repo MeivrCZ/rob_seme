@@ -1,0 +1,28 @@
+[project]
+name = "crs93-variant-d"
+version = "1.0.0"
+description = "CRS93 threads a hoop over puzzle D on a spinning turntable (ROB1 final project, CTU FEL)"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "ctu-crs>=1.0.6",
+    "manifold3d>=3.5.4",
+    "moderngl>=5.13.0",
+    "numba>=0.68.1",
+    "opencv-contrib-python>=4.8",
+    "python-fcl>=0.7.0.11",
+    "trimesh>=5.1.1",
+    "viser>=1.1.1",
+    "yourdfpy>=0.0.60",
+]
+
+[dependency-groups]
+cad = [
+    "cadquery-ocp>=8.0.1.1.0",
+]
+dev = [
+    "pytest>=9.1.1",
+]
+
+[tool.uv]
+package = false  # an application: the scripts run as files, nothing is built or installed

@@ -12,9 +12,9 @@ the puzzle's collision mesh with trimesh (FCL).
 Usage:
     ::
 
-        uv run final/planning/puzzle_path.py                # print the profile points
-        uv run final/planning/puzzle_path.py --check-mesh   # + ring clearances at each point
-        uv run final/planning/puzzle_path.py --json         # + frames and clearances as JSON
+        uv run planning/puzzle_path.py                # print the profile points
+        uv run planning/puzzle_path.py --check-mesh   # + ring clearances at each point
+        uv run planning/puzzle_path.py --json         # + frames and clearances as JSON
 
     Everything is printed to stdout; nothing is written.
 """

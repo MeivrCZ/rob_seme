@@ -2,15 +2,15 @@
 
 Lab tools. Measures the real motion profile, the delays of the serial line and how
 queued moves are blended (experiments E5 and E6 in the team's notes,
-Prokop/docs/EXPERIMENTS.md in the repository); the simulator's CRS93Sim and the
+docs/notes/EXPERIMENTS.md); the simulator's CRS93Sim and the
 executor's timing model were tuned from these logs.
 
 Usage:
-    From the repo root::
+    From the project root (final/)::
 
-        uv run final/lab/log_motion.py                 # simulation
-        uv run final/lab/log_motion.py --real          # real CRS93
-        uv run final/lab/log_motion.py --real --tests j1_j4_corner j1_reverse
+        uv run lab/log_motion.py                 # simulation
+        uv run lab/log_motion.py --real          # real CRS93
+        uv run lab/log_motion.py --real --tests j1_j4_corner j1_reverse
 
 The real robot is NOT homed by this script (homing is not collision checked and
 can wreck the arm from a bad pose): home it by hand and leave it in q_home.
@@ -20,7 +20,7 @@ only, at most 30 deg on joint 1). The queued tests send several moves without
 waiting, to see how the control unit blends them (same direction, corner,
 reversal, chains of via points like a planned path).
 
-Writes one CSV per test to final/results/motion_logs/<real|sim>/ with the
+Writes one CSV per test to results/motion_logs/<real|sim>/ with the
 columns t [s], q1..q6 [rad], get_q_duration [s], and prints the duration, the
 peak joint speeds and the delays for CRS93Sim: the start latency (move_to_q
 until the joints move, about command_delay +- half a sampling period) and the

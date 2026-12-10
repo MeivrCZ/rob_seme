@@ -1,14 +1,14 @@
 """Analyze the motion logs of lab/log_motion.py (experiments E5, E6).
 
-Lab tools (offline, on the logs in final/results/motion_logs/real/). Fits each move with a trapezoidal profile (motion start, joint speed,
+Lab tools (offline, on the logs in results/motion_logs/real/). Fits each move with a trapezoidal profile (motion start, joint speed,
 acceleration), extracts the delays of the serial line and, with --sim, runs the
 same tests in CRS93Sim for comparison.
 
 Usage:
-    From the repo root::
+    From the project root (final/)::
 
-        uv run final/lab/analyze_motion.py               # the real logs
-        uv run final/lab/analyze_motion.py --sim         # + the same tests in the sim
+        uv run lab/analyze_motion.py               # the real logs
+        uv run lab/analyze_motion.py --sim         # + the same tests in the sim
 """
 
 from __future__ import annotations

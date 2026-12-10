@@ -10,7 +10,6 @@ Modules:
 - ``cell``: the robot cell (table, work area, cage, camera) as constants and meshes.
 - ``placement``: the task scene (turntable, base, puzzle) and random placements.
 - ``hoop_pose``: ring <-> flange, the orientation grid, flange targets.
-- ``hoop_targets``: the hoop chain (flange -> ring) with validated SE(3) (reference, unused).
 - ``ik``: IK: wrist-wrap variants, numerical refinement, the Jacobian, branch continuity.
 - ``se3``: SE(3) logarithm, exponential, interpolation and rotations.
 - ``turntable_chain``: the turntable + base + puzzle as a one-joint robot (URDF chain).

@@ -256,7 +256,7 @@ def _margin_scene(model, margins) -> SoftScene:
     """Builds the soft scene with the run's hoop-puzzle margin (planning.uncertainty)."""
     # restricted: only the pairs that can touch (validated against the exact meshes:
     # 0 missed collisions in 4130 poses near the task; the team's notes,
-    # Prokop/docs/PLANNER_EXPERIMENTS.md 9.11 in the repository)
+    # docs/notes/PLANNER_EXPERIMENTS.md 9.11)
     if margins is None:
         return SoftScene(model, restricted=True, analytic_ring=ANALYTIC_RING)
     return SoftScene(model, hoop_puzzle_margin=margins.hoop_puzzle, restricted=True,

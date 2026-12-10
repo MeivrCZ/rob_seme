@@ -31,7 +31,7 @@ against it before using the real station.
 
 ## Setup
 
-Python ≥ 3.12 and [uv](https://docs.astral.sh/uv/). From the repository root:
+Python ≥ 3.12 and [uv](https://docs.astral.sh/uv/). From the project root (final/):
 
 ```bash
 uv sync                    # the environment (ctu-crs, opencv, numba, trimesh, viser, ...)
@@ -43,40 +43,41 @@ The real robot needs the station PC (serial line and the Basler camera, through
 
 ## Running
 
-All commands from the repository root. Every script has `--help` and a `Usage:`
+All commands from the project root (final/). Every script has `--help` and a `Usage:`
 section in its module docstring.
 
 ```bash
 # a whole attempt in the simulator (3D viewer on http://localhost:8080)
-uv run final/run_solver.py
-uv run final/run_solver.py --seed 3 --direction -1         # another placement / spin direction
-uv run final/run_solver.py --axis 0.487 0 --offset 0.02 0  # a chosen placement [m]
-uv run final/run_solver.py --stop-after 2                  # perception + planning only
-uv run final/run_solver.py --hold                          # keep the viewer open at the end
+uv run run_solver.py
+uv run run_solver.py --seed 3 --direction -1         # another placement / spin direction
+uv run run_solver.py --axis 0.487 0 --offset 0.02 0  # a chosen placement [m]
+uv run run_solver.py --stop-after 2                  # perception + planning only
+uv run run_solver.py --hold                          # keep the viewer open at the end
 
 # the real robot (home it BY HAND first: no script ever homes it)
-uv run final/run_solver.py --real --calibration final/data/calibration/<file>.json
-uv run final/run_solver.py --real --calibration <file> --fitted   # with the lab-fitted table height
+uv run run_solver.py --real --calibration data/calibration/<file>.json
+uv run run_solver.py --real --calibration <file> --fitted   # with the lab-fitted table height
 
 # the station: the lab session (all checks in order, recorded) and single checks
-uv run final/lab/lab_session.py [--sim]
-uv run final/lab/lab_check.py calibrate --sim              # dims, calibrate, timing, turntable, fov,
+uv run lab/lab_session.py [--sim]
+uv run lab/lab_check.py calibrate --sim              # dims, calibrate, timing, turntable, fov,
                                                            # waitpose, geometry, base, hoop, offset
 
 # the scene viewer, the tests, the API documentation
-uv run final/simulation/viewer.py
-uv run pytest final/tests
-bash final/docs/build_docs.sh                              # → final/docs/api/index.html
+uv run simulation/viewer.py
+uv run pytest tests
+bash docs/build_docs.sh                              # → docs/api/index.html
 ```
 
 Each run writes its log, camera frames and `summary.json` to
-`final/results/runs/<time>/`; the lab checks write to `final/results/lab/`, new
-calibrations to `final/data/calibration/`.
+`results/runs/<time>/`; the lab checks write to `results/lab/`, new
+calibrations to `data/calibration/`.
 
 ## The tree
 
 ```
 final/
+  pyproject.toml, uv.lock   the uv project (uv sync)
   run_solver.py      the attempt: phase 1 -> 2 -> 3 (simulator by default, --real for the robot)
   common/            shared by every phase
     contracts.py       the data types handed between the phases (TurntableModel, Plan, ...)
@@ -87,7 +88,6 @@ final/
     fitted.py          corrections fitted to the lab's checks (--fitted)
     placement.py       the task scene: turntable, base, puzzle; random placements
     hoop_pose.py       ring <-> flange, the orientation grid, flange targets
-    hoop_targets.py    the hoop chain (flange -> ring), reference implementation
     ik.py              IK: analytical branches, numerical refinement, Jacobian
     se3.py             SE(3) log / exp / interpolation, rotations
     turntable_chain.py the turntable + base + puzzle as a one-joint robot (URDF chain)
@@ -130,7 +130,8 @@ final/
   tools/             offline generators: robot URDF, meshes, soft boxes, reachability map
   models/            URDFs and meshes (models/soft: the soft collision boxes)
   data/              calibrations, measured dimensions, the reachability map
-  docs/              build_docs.sh (the API documentation from the docstrings; docs/api is generated)
+  docs/              build_docs.sh (the API documentation from the docstrings; docs/api is generated),
+                     notes/ (the team's working notes the comments cite)
   results/           what the scripts write (results/runs is not committed)
   tests/             pytest
 ```
@@ -159,4 +160,4 @@ final/
   experiment switches that are off by default (e.g. `planning.backward.ANALYTIC_RING`)
   and the diagnostic hooks are documented where they are defined.
 - The history (experiments, the planner's development, measurements) is in the team's
-  notes, `Prokop/docs/` in the repository.
+  notes, `docs/notes/`.

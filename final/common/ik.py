@@ -374,26 +374,3 @@ def select_continuous_branch(
            for q in candidates):
         raise ValueError("all solutions must match q_previous and be finite")
     return min(candidates, key=lambda q: float(np.linalg.norm(q - previous))).copy()
-
-
-def continue_ik(
-    robot: CRS93Kinematics,
-    target: ArrayLike,
-    q_previous: ArrayLike,
-    singularity_tol: float = SINGULARITY_TOL,
-) -> np.ndarray | None:
-    """Solve a target and return the solution continuing the previous branch.
-
-    Args:
-        robot: The kinematics.
-        target: The desired 4x4 flange pose.
-        q_previous: The previous configuration [rad].
-        singularity_tol: |q5| [rad] below which the numerical refinement runs.
-
-    Returns:
-        The solution nearest q_previous [rad], or None if there is none.
-    """
-    solutions = all_solutions(
-        robot, target, q_previous=q_previous, singularity_tol=singularity_tol
-    )
-    return select_continuous_branch(solutions, q_previous)

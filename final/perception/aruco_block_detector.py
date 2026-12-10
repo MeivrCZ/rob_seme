@@ -12,10 +12,10 @@ calibration is needed for image coordinates; for higher accuracy, undistort the
 images beforehand.
 
 Usage:
-    From the repo root::
+    From the project root (final/)::
 
-        uv run final/perception/aruco_block_detector.py IMAGE [--output FILE]
-        uv run final/perception/aruco_block_detector.py IMAGE --calibrate --config FILE
+        uv run perception/aruco_block_detector.py IMAGE [--output FILE]
+        uv run perception/aruco_block_detector.py IMAGE --calibrate --config FILE
 
     The first form prints the detection and writes a visualisation (default
     detekce_bloku.png in the current directory); --config FILE loads the marker

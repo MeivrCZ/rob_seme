@@ -48,7 +48,7 @@ DIMENSION_PARTS = 4  # turntable, base, bar, robot position
 DIMENSION_SD_TOTAL = np.sqrt(DIMENSION_PARTS) * DIMENSION_SD  # m, in quadrature
 PHASE_SD = np.deg2rad(0.8)  # rad, the camera tracker with one marker (0.4 deg with two)
 # Floor under the fitted speed's sd: the stopwatch measurement of the period (experiment
-# E3 in the team's notes, Prokop/docs/EXPERIMENTS.md in the repository): T = 28 s read
+# E3 in the team's notes, docs/notes/EXPERIMENTS.md): T = 28 s read
 # to 0.1 s (uniform, sd 0.1/sqrt(3) s) and the start/end mark to 4 deg (sd 4/sqrt(12) deg); omega = (2 pi + d_theta) / T, so
 # sd = sqrt((sd_theta / T)^2 + (2 pi sd_T / T^2)^2) = 0.049 deg/s.
 STOPWATCH_PERIOD, STOPWATCH_T_SD, STOPWATCH_ANGLE_SD = 28.0, 0.1 / np.sqrt(3), np.deg2rad(4.0) / np.sqrt(12)

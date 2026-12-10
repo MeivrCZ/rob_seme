@@ -2,7 +2,7 @@
 
 Lab tools (run at the station, before and between attempts). Each subcommand is one
 check of something the solver assumes and the October experiments (E1-E9, in the
-team's notes Prokop/docs/EXPERIMENTS.md in the repository) did not measure: the
+team's notes docs/notes/EXPERIMENTS.md) did not measure: the
 model's dimensions, the camera calibration, the command timing, perception on the
 spinning turntable, the camera's field of view, and the static geometry of hoop,
 puzzle and base. lab/lab_session.py runs them in the guide's order; each can also be
@@ -47,20 +47,20 @@ The checks (MOVES: the robot moves; every motion is checked in the soft model fi
                            or the base's frame, and its fit (plus the heights)
 
 Usage:
-    From the repo root, on the station PC (--sim: the same against the standalone
+    From the project root (final/), on the station PC (--sim: the same against the standalone
     simulator, to try the script first; --fitted: with the lab-fitted corrections of
     common/fitted.py)::
 
-        uv run final/lab/lab_check.py dims
-        uv run final/lab/lab_check.py calibrate [--calibration FILE] [--ring-fallback] [--sim]
-        uv run final/lab/lab_check.py timing [--sim]
-        uv run final/lab/lab_check.py turntable --calibration FILE [--images 10] [--track 30] [--sim]
-        uv run final/lab/lab_check.py fov [--calibration FILE] [--images 10] [--sim]
-        uv run final/lab/lab_check.py waitpose --run 20261201_172711 [--calibration FILE] [--sim]
-        uv run final/lab/lab_check.py geometry [--calibration FILE] [--sim [--rounds 2] [--seed 0]]
-        uv run final/lab/lab_check.py base [--calibration FILE] [--sim [--rounds 2] [--seed 0]]
-        uv run final/lab/lab_check.py hoop [--calibration FILE] [--rounds 3] [--ring-fallback] [--sim]
-        uv run final/lab/lab_check.py offset [--fitted] [--calibration FILE] [--sim [--rounds 4]]
+        uv run lab/lab_check.py dims
+        uv run lab/lab_check.py calibrate [--calibration FILE] [--ring-fallback] [--sim]
+        uv run lab/lab_check.py timing [--sim]
+        uv run lab/lab_check.py turntable --calibration FILE [--images 10] [--track 30] [--sim]
+        uv run lab/lab_check.py fov [--calibration FILE] [--images 10] [--sim]
+        uv run lab/lab_check.py waitpose --run 20261201_172711 [--calibration FILE] [--sim]
+        uv run lab/lab_check.py geometry [--calibration FILE] [--sim [--rounds 2] [--seed 0]]
+        uv run lab/lab_check.py base [--calibration FILE] [--sim [--rounds 2] [--seed 0]]
+        uv run lab/lab_check.py hoop [--calibration FILE] [--rounds 3] [--ring-fallback] [--sim]
+        uv run lab/lab_check.py offset [--fitted] [--calibration FILE] [--sim [--rounds 4]]
 
     --port sets the simulator viewer's port (default 8080).
 
@@ -69,8 +69,8 @@ the robot by hand first and leave it in q_home; the script refuses to start
 otherwise. Every motion is checked against the soft model of the table and the cell
 first and asks for Enter before it starts. Keep a hand on the emergency stop.
 
-Results: final/results/lab/<time>_<check>[_sim]/ (summary.json, log.txt, images); the
-calibration also as final/data/calibration/homography_<time>[_sim].json.
+Results: results/lab/<time>_<check>[_sim]/ (summary.json, log.txt, images); the
+calibration also as data/calibration/homography_<time>[_sim].json.
 """
 from __future__ import annotations
 
@@ -717,7 +717,7 @@ def save_calibration(hom, recorded: int, args, log: Log) -> dict:
         f"points: {val.get('pixel_rmse', float('nan')):.2f} px RMS, "
         f"{val.get('xy_rmse_mm', float('nan')):.2f} mm RMS in the table plane\n"
         f"model: {fit.get('model')}; camera model: {fit.get('camera_model')}\n"
-        f"saved: {path}\nuse it: uv run final/run_solver.py --real --calibration {path}")
+        f"saved: {path}\nuse it: uv run run_solver.py --real --calibration {path}")
     return {"recorded": recorded, "fit": fit, "validation": val, "path": str(path)}
 
 
@@ -1612,8 +1612,9 @@ def waitpose_setup(args, sim, model, theta_start: float, summary: dict):
     """Set up the waitpose check and return its calibration.
 
     On the simulator: the run's placement, the turntable standing half a turn from the
-    start angle. On the real robot: ``--calibration``, else the run's own (its path
-    relative to the repo root).
+    start angle. On the real robot: ``--calibration``, else the run's own (its path as
+    recorded; runs recorded before the project root was final/ itself name it
+    ``final/data/...``).
 
     Args:
         args: The parsed command line.
@@ -1636,8 +1637,9 @@ def waitpose_setup(args, sim, model, theta_start: float, summary: dict):
     if not cal:
         raise SystemExit("--calibration FILE needed (the run names none)")
     cal = Path(cal)
-    if not cal.exists():
-        cal = paths.ROOT.parent / cal  # the run's path, relative to the repo root
+    if not cal.exists():  # relative to the project root (older runs: with a final/ prefix)
+        rel = Path(*cal.parts[1:]) if cal.parts[:1] == ("final",) else cal
+        cal = paths.ROOT / rel
     return Homography.load(cal)
 
 

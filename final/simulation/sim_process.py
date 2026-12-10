@@ -28,9 +28,9 @@ Example:
             image = robot.grab_image()
 
 Usage:
-    A smoke test (a small move and an image), from the repo root::
+    A smoke test (a small move and an image), from the project root (final/)::
 
-        uv run final/simulation/sim_process.py     # viewer on http://localhost:8080
+        uv run simulation/sim_process.py     # viewer on http://localhost:8080
 """
 
 from __future__ import annotations

@@ -11,7 +11,7 @@ Names: the RoboDK base mesh is the robot's black steel "foot" (square, 203 mm,
 truncated cone) on top of it.
 
 Where every value comes from (tape, photo, camera image, estimate) is listed in the
-team's notes (Prokop/docs/MEASUREMENTS.md in the repository); PLACEHOLDER marks values
+team's notes (docs/notes/MEASUREMENTS.md); PLACEHOLDER marks values
 not measured. The table height can be shifted by the lab-fitted correction
 (common.fitted), read once at import.
 """

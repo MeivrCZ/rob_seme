@@ -8,12 +8,12 @@ additionally split into base_plate.stl + base_markers.stl and the hoop into
 hoop_white.stl + hoop_blue.stl, for colouring only.
 
 Usage:
-    From the repo root (needs the optional `cad` dependency group)::
+    From the project root (final/) (needs the optional `cad` dependency group)::
 
-        uv run --group cad final/tools/step2stl.py [output_dir]
+        uv run --group cad tools/step2stl.py [output_dir]
 
     Writes <name>.stl for every source and the colour splits into output_dir
-    (default final/models/meshes), and prints each mesh's volume against the CAD
+    (default models/meshes), and prints each mesh's volume against the CAD
     volume, its watertightness and bounds.
 """
 

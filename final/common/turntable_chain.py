@@ -127,7 +127,7 @@ def chain_urdf(model: TurntableModel, path: PuzzlePath | None = None) -> str:
         path: Checkpoints to add as fixed frames under the puzzle; None for none.
 
     Returns:
-        The URDF text; mesh paths are relative to final/models.
+        The URDF text; mesh paths are relative to models.
     """
     robot = ET.Element("robot", name="turntable_chain")
     robot.extend(_model_elements())

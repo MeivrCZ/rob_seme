@@ -27,7 +27,7 @@ MAX_JOINT_STEP = np.deg2rad(5.0)  # rad, largest joint change between two sample
 MIN_ALLOW = 0.0005  # m, a clearance below this counts as too close (steps would vanish)
 # Experiment switch, off by default: bound each arm part's step by its own gap at its own
 # speed (see _step). Sound, but no gain: the hoop is both the closest and the fastest
-# part (the team's notes, Prokop/docs/PLANNER_EXPERIMENTS.md 9.11 in the repository).
+# part (the team's notes, docs/notes/PLANNER_EXPERIMENTS.md 9.11).
 PER_PART_STEP = False
 
 

@@ -20,19 +20,19 @@ setup and the Truth (the ground truth that judges the results,
 simulation/diagnostics.py) belong to this runner, nothing in the pipeline uses
 them. On the real robot, `--real` creates CRS93() instead and skips the truth checks.
 
-Usage (from the repo root; the viewer runs on http://localhost:8080):
+Usage (from the project root (final/); the viewer runs on http://localhost:8080):
 
-    uv run final/run_solver.py                                # the whole pipeline
-    uv run final/run_solver.py --axis 0.487 0 --offset 0.02 0  # a chosen placement
-    uv run final/run_solver.py --seed 3 --direction -1
-    uv run final/run_solver.py --stop-after 2      # only perception + planning
-    uv run final/run_solver.py -v                  # every detail on screen (always in log.txt)
-    uv run final/run_solver.py --hold              # keep the viewer open at the end
-    uv run final/run_solver.py --real --calibration final/data/calibration/<file>.json
-    uv run final/run_solver.py --real --fitted ...  # with the lab-fitted corrections
+    uv run run_solver.py                                # the whole pipeline
+    uv run run_solver.py --axis 0.487 0 --offset 0.02 0  # a chosen placement
+    uv run run_solver.py --seed 3 --direction -1
+    uv run run_solver.py --stop-after 2      # only perception + planning
+    uv run run_solver.py -v                  # every detail on screen (always in log.txt)
+    uv run run_solver.py --hold              # keep the viewer open at the end
+    uv run run_solver.py --real --calibration data/calibration/<file>.json
+    uv run run_solver.py --real --fitted ...  # with the lab-fitted corrections
 
 Each run writes its log, the camera frames and a summary.json to
-final/results/runs/<time>/.
+results/runs/<time>/.
 """
 
 from __future__ import annotations
@@ -130,7 +130,7 @@ def connect_real_robot():
     robot = GuardedRobot(robot)  # the e-stop / cell door ends the run (execution/robot_guard.py)
     # ctu_crs.CRS93 has no camera_delay (the simulator's attribute): the measured
     # age of an image when grab_image returns (experiment E8 in the team's notes,
-    # Prokop/docs/EXPERIMENTS.md in the repository).
+    # docs/notes/EXPERIMENTS.md).
     from simulation.crs93_sim import CAMERA_DELAY
     robot.camera_delay = CAMERA_DELAY
     if np.abs(robot.get_q() - robot.q_home).max() > np.deg2rad(2):

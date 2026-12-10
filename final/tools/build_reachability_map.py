@@ -16,12 +16,12 @@ Static: the puzzle's pose decides it. At most MAX_CLEARANCE_CHECKS collision che
 cell (in-room poses that all collide beyond that: counted unreachable).
 
 Usage:
-    From the repo root::
+    From the project root (final/)::
 
-        uv run final/tools/build_reachability_map.py [--workers 6]
+        uv run tools/build_reachability_map.py [--workers 6]
 
     Computes the map row by row (one rho per task) in a pool of --workers processes
-    and writes final/data/reachability_map.npz (`common.paths.REACHABILITY_MAP`,
+    and writes data/reachability_map.npz (`common.paths.REACHABILITY_MAP`,
     loaded by `planning.reachability`): reachable[checkpoint, rho, psi] with the
     grids and the margins used.
 """

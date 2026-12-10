@@ -5,9 +5,9 @@ with the projection of the hoop placed by the robot in the survey pose, and
 converts the offset into a correction of the camera position.
 
 Usage:
-    From the repo root::
+    From the project root (final/)::
 
-        uv run final/lab/analyze_survey.py [final/results/camera_survey/<date-time>]
+        uv run lab/analyze_survey.py [results/camera_survey/<date-time>]
 
     Default: the newest survey with a survey.png. Prints the comparison; writes nothing.
     find_ring is also the calibration's fallback ring detector (lab/lab_check.py).

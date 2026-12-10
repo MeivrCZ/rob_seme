@@ -20,15 +20,15 @@ predicted to end, exactly as the executor sends a traversal):
    verification passed.
 
 Every run (and every motion) asks for Enter first; the robot must stand in q_home,
-homed by hand (this script never homes). Results: final/results/lab/
+homed by hand (this script never homes). Results: results/lab/
 <time>_command_delay/ (log.txt, summary.json). Nothing is committed.
 
 Usage:
-    From the repo root on the station PC::
+    From the project root (final/) on the station PC::
 
-        uv run final/lab/measure_command_delay.py            # measure, verify, write
-        uv run final/lab/measure_command_delay.py --dry-run  # measure and verify only
-        uv run final/lab/measure_command_delay.py --sim [--port 8080]   # against the simulator (never writes)
+        uv run lab/measure_command_delay.py            # measure, verify, write
+        uv run lab/measure_command_delay.py --dry-run  # measure and verify only
+        uv run lab/measure_command_delay.py --sim [--port 8080]   # against the simulator (never writes)
 """
 from __future__ import annotations
 
@@ -192,8 +192,8 @@ def conclude(old: float, new: float, problems: list[str], args, log, summary: di
         log("\n3. write")
         write_delay(new, log)
         summary["written"] = True
-        log("\nCommit it when Prokop says so:\n  git add final/execution/timing.py "
-            "final/simulation/crs93_sim.py && git commit -m \"COMMAND_DELAY measured\" && git push")
+        log("\nCommit it when Prokop says so:\n  git add execution/timing.py "
+            "simulation/crs93_sim.py && git commit -m \"COMMAND_DELAY measured\" && git push")
 
 
 def main() -> None:

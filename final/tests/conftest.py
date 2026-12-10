@@ -1,4 +1,4 @@
-"""Shared fixtures. Run from the repo root:  uv run pytest final/tests"""
+"""Shared fixtures. Run from the project root (final/):  uv run pytest tests"""
 
 import socket
 import sys

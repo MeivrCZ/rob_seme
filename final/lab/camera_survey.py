@@ -2,14 +2,14 @@
 
 Lab tools (real robot only). Resolution, time per grab_image and the image delay
 (age of the image when grab_image returns); experiments E7 and E8 in the team's
-notes (Prokop/docs/EXPERIMENTS.md in the repository). lab/analyze_survey.py
+notes (docs/notes/EXPERIMENTS.md). lab/analyze_survey.py
 compares the survey image with the camera model.
 
 Usage:
-    From the repo root on the station computer::
+    From the project root (final/) on the station computer::
 
-        uv run final/lab/camera_survey.py              # timing only, no motion
-        uv run final/lab/camera_survey.py --delay      # + delay test, moves the arm
+        uv run lab/camera_survey.py              # timing only, no motion
+        uv run lab/camera_survey.py --delay      # + delay test, moves the arm
 
 The delay test needs the robot homed (by hand, this script never homes) and in
 q_home. It moves the arm at low speed to a survey pose with the hoop ~50 cm above
@@ -18,7 +18,7 @@ against the table and the cell model first; keep the work area free), swings
 joint 1 by +15 deg and back at the lowest speed while grabbing frames, and
 returns to q_home.
 
-Writes final/results/camera_survey/<date-time>/: summary.json (timing,
+Writes results/camera_survey/<date-time>/: summary.json (timing,
 survey pose, delay), q_home.png, survey.png, delay_frames.csv (t_grab_return,
 image_change) and delay_states.csv (t_get_q, q1).
 """

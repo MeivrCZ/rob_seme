@@ -17,8 +17,7 @@ Example:
 CRS93Sim subclasses CRS93, so the kinematics (fk, ik), joint limits, q_home and
 unit conversions are ctu_crs's own; only the methods that talk to the MARS
 control unit are replaced. The replacements behave like the real robot as
-measured on the CRS93 station (the team's notes, Prokop/docs/EXPERIMENTS.md in the
-repository):
+measured on the CRS93 station (the team's notes, docs/notes/EXPERIMENTS.md):
 
 * move_to_q queues a coordinated move (all joints start and stop together, a
   trapezoidal speed profile per move) and blocks only for the serial write.
@@ -76,8 +75,8 @@ from numpy.typing import ArrayLike
 from simulation.viewer import SceneViewer
 
 RENDER_FPS = 30.0  # viewer updates per second
-# Hardware delays [s], measured on the CRS93 (the team's notes, Prokop/docs/MEASUREMENTS.md
-# in the repository). COMMAND_DELAY, SEND_DELAY and BLEND_TOL must equal those of
+# Hardware delays [s], measured on the CRS93 (the team's notes, docs/notes/MEASUREMENTS.md
+#). COMMAND_DELAY, SEND_DELAY and BLEND_TOL must equal those of
 # execution.timing (tests/test_timing.py); lab/measure_command_delay.py rewrites the
 # COMMAND_DELAY line in both files, so the simulator stays independent of the pipeline.
 COMMAND_DELAY = 0.063  # move_to_q call -> the joints start moving (lab 2026-11-27)
@@ -783,7 +782,7 @@ class CRS93Sim(CRS93):
         # returns): the wait for the collision monitor is cut off in time to render.
         # Otherwise, while the arm moves and the monitor lags, the image came back
         # up to 0.34 s late and the tracker took it for newer than it was (section 9.6
-        # of the team's notes, Prokop/docs/PLANNER_EXPERIMENTS.md in the repository).
+        # of the team's notes, docs/notes/PLANNER_EXPERIMENTS.md).
         # A late check only matters at a collision.
         self._await_checked(t_image, until=t_return - RENDER_RESERVE)
         t_checked = self._now()

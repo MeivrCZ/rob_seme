@@ -39,32 +39,6 @@ class HoopDetection:
     reason: str
     candidates: tuple[tuple[float, float, float], ...]
 
-    def annotate(self, image: np.ndarray) -> np.ndarray:
-        """Return a BGR copy of @image with the candidates, the centre and the reason drawn."""
-        preview = _to_bgr(np.asarray(image).copy())
-        for u, v, r in self.candidates:
-            cv2.circle(preview, (round(u), round(v)), round(r), (0, 130, 255), 2)
-            cv2.circle(preview, (round(u), round(v)), 5, (0, 130, 255), -1)
-        if self.center is not None:
-            u, v = self.center
-            cv2.drawMarker(preview, (round(u), round(v)), (0, 255, 0),
-                           cv2.MARKER_CROSS, 36, 3)
-        label = ('OK' if self.center is not None else 'STOP') + ': ' + self.reason
-        # A dark label background makes the diagnosis legible on a white table.
-        cv2.rectangle(preview, (0, 0), (min(preview.shape[1], 1100), 48), (0, 0, 0), -1)
-        cv2.putText(preview, label[:100], (12, 33), cv2.FONT_HERSHEY_SIMPLEX,
-                    .72, (0, 255, 0) if self.center is not None else (0, 150, 255), 2)
-        return preview
-
-
-def _to_bgr(preview: np.ndarray) -> np.ndarray:
-    """Convert a grayscale or BGRA image to BGR; other images are returned as is."""
-    if preview.ndim == 2:
-        preview = cv2.cvtColor(preview, cv2.COLOR_GRAY2BGR)
-    if preview.ndim == 3 and preview.shape[2] == 4:
-        preview = cv2.cvtColor(preview, cv2.COLOR_BGRA2BGR)
-    return preview
-
 
 def _to_gray(frame: np.ndarray) -> np.ndarray:
     """Convert a 1-, 3- or 4-channel (or 2-D) camera image to grayscale."""

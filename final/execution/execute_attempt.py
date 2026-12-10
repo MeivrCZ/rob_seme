@@ -74,7 +74,7 @@ class FreezingTracker:
     robot's commands do not compete with camera grabs (on the simulator they share one
     link; on the real robot a grab could hold up the interpreter), and late images
     cannot pull the angle off (section 9.6 of the team's notes,
-    Prokop/docs/PLANNER_EXPERIMENTS.md in the repository).
+    docs/notes/PLANNER_EXPERIMENTS.md).
 
     Attributes:
         camera: The CameraPhaseTracker.
@@ -424,7 +424,7 @@ def stop_and_report(robot, plan: Plan, path: PuzzlePath, result, executor, track
     if probe is not None and not no_traversal:
         probe.report(robot, plan, result, log.detail, out)
         probe.dump(robot, plan, result, executor, out / "execution.pkl")
-        log.detail(f"  saved for Prokop/experiments/execution_replay.py: {out / 'execution.pkl'}")
+        log.detail(f"  saved for an offline replay: {out / 'execution.pkl'}")
     if truth is not None and not no_traversal:
         from simulation.diagnostics import evaluate_traversal
         evaluate_traversal(robot, path, executor.t_attempt,

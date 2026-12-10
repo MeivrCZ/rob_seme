@@ -254,8 +254,7 @@ class Executor:
             # the arrival time is always that of the configuration actually sent (a
             # fixed number of passes that kept the arrival of the pass before made the
             # executor believe itself late with growing corrections and over-correct;
-            # section 9.6 of the team's notes, Prokop/docs/PLANNER_EXPERIMENTS.md in
-            # the repository). The computing (numerical IK) takes
+            # section 9.6 of the team's notes, docs/notes/PLANNER_EXPERIMENTS.md). The computing (numerical IK) takes
             # tens of ms, so the send time is fixed first, COMPUTE_BUDGET ahead, the
             # step is solved for it and sent exactly then (a re-solve with twice the
             # budget if the computing overran it).
@@ -324,7 +323,7 @@ class Executor:
         step's correction). Plain repetition x <- f(x) does not do: a correction
         changes the move's duration, and near-flat or falling f made it creep or swing
         between two values (section 9.6 of the team's notes,
-        Prokop/docs/PLANNER_EXPERIMENTS.md in the repository). The best of at most
+        docs/notes/PLANNER_EXPERIMENTS.md). The best of at most
         FIXED_POINT_ITERATIONS evaluations (smallest |g|) is returned.
 
         Args:

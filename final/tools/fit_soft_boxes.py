@@ -18,8 +18,8 @@ plane, fitted here once:
 Every box contains its piece of the mesh (a box is convex, so containing the
 vertices of the piece suffices; cut pieces include the cut points).
 tests/test_soft_collision.py checks that the soft distances never exceed the exact
-ones (the full validation script is Prokop/experiments/validate_soft_collision.py
-in the repository).
+ones (the full validation, docs/notes/SOFT_COLLISION.md, was done with a development
+script not included here).
 
 Output: a soft URDF for each model, in models/soft/ (crs93_soft, hoop_soft, base_soft,
 turntable_soft, puzzle_D_soft) with the same links and joints but no meshes:
@@ -31,11 +31,11 @@ The turntable's two boxes are named intersect_*: the body lies in their
 intersection (a URDF cannot say that).
 
 Usage:
-    From the repo root::
+    From the project root (final/)::
 
-        uv run final/tools/fit_soft_boxes.py
+        uv run tools/fit_soft_boxes.py
 
-    Writes the six soft URDFs into final/models/soft/ (`common.paths.SOFT_MODELS`)
+    Writes the six soft URDFs into models/soft/ (`common.paths.SOFT_MODELS`)
     and prints their names and the number of arm boxes. No arguments.
 """
 

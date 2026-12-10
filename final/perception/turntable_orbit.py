@@ -47,11 +47,6 @@ class OrbitFit:
         return float(np.linalg.norm(self.model.base_offset))
 
     @property
-    def signed_omega(self) -> float:
-        """Angular speed with the sign of the direction [rad/s]."""
-        return self.model.direction * self.model.omega
-
-    @property
     def period_s(self) -> float:
         """Time of one revolution [s]."""
         return float(2 * np.pi / self.model.omega)

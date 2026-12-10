@@ -4,10 +4,10 @@ Part of the simulator: CRS93Sim draws its scene with SceneViewer; run as a scrip
 is a standalone viewer of the models, with joint sliders. It writes nothing.
 
 Usage:
-    From the repo root::
+    From the project root (final/)::
 
-        uv run final/simulation/viewer.py              # then open http://localhost:8080
-        uv run final/simulation/viewer.py --port 8081
+        uv run simulation/viewer.py              # then open http://localhost:8080
+        uv run simulation/viewer.py --port 8081
 
 Scene parts, each can be shown or hidden in the "Scene" panel:
 

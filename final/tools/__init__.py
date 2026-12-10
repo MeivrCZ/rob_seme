@@ -1,4 +1,4 @@
-"""Offline generators of the models and data in final/models and final/data (not run by the solver).
+"""Offline generators of the models and data in models and data (not run by the solver).
 
 Modules:
     robodk2urdf: the robot's URDF (crs93.urdf) and link meshes from the RoboDK file.
